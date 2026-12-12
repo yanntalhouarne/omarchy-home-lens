@@ -54,6 +54,46 @@ test("URL sanitization, favorites CSV, filtering, and neutralized tooltips work 
   assert.equal(tip.includes("&lt;b&gt;"), true)
 })
 
+test("guarded lock and cover confirmation binds strictly to exact device and action", () => {
+  const lockedDoor = { entityId: "lock.front_door", domain: "lock", state: "locked", isOn: false }
+  const unlockedDoor = { entityId: "lock.front_door", domain: "lock", state: "unlocked", isOn: true }
+  const otherLock = { entityId: "lock.back_door", domain: "lock", state: "locked", isOn: false }
+
+  // First click arms specific unlock action
+  const r1 = M.resolveArmedAction("", lockedDoor)
+  assert.equal(r1.guarded, true)
+  assert.equal(r1.match, false)
+  assert.equal(r1.nextKey, "lock:lock.front_door:unlock")
+  assert.equal(r1.action.labelKey, "action.confirmUnlock")
+
+  // Second click with unchanged state confirms unlock
+  const r2 = M.resolveArmedAction(r1.nextKey, lockedDoor)
+  assert.equal(r2.match, true)
+  assert.equal(r2.action.service, "unlock")
+
+  // If state flipped remotely to unlocked before second click, MUST NOT execute opposite action
+  const rFlipped = M.resolveArmedAction(r1.nextKey, unlockedDoor)
+  assert.equal(rFlipped.match, false)
+  assert.equal(rFlipped.nextKey, "lock:lock.front_door:lock")
+  assert.equal(rFlipped.action.labelKey, "action.confirmLock")
+  assert.equal(M.isArmedKeyValidForDevices(r1.nextKey, [unlockedDoor]), false)
+
+  // Clicking a different lock must require fresh confirmation
+  const rOther = M.resolveArmedAction(r1.nextKey, otherLock)
+  assert.equal(rOther.match, false)
+  assert.equal(rOther.nextKey, "lock:lock.back_door:unlock")
+
+  // Cover open/close action binding
+  const openGarage = { entityId: "cover.garage", domain: "cover", state: "open", isOn: true }
+  const closedGarage = { entityId: "cover.garage", domain: "cover", state: "closed", isOn: false }
+  const c1 = M.resolveArmedAction("", openGarage)
+  assert.equal(c1.nextKey, "cover:cover.garage:close_cover")
+  assert.equal(c1.action.labelKey, "action.confirmClose")
+  const cFlipped = M.resolveArmedAction(c1.nextKey, closedGarage)
+  assert.equal(cFlipped.match, false)
+  assert.equal(cFlipped.nextKey, "cover:cover.garage:open_cover")
+})
+
 test("static QML safety audit: PlainText, neutralized tooltips, no Array.isArray, no sh -c", () => {
   const qmlFiles = ["BarWidget.qml", "HomePanelContent.qml", "HomeLensIcon.qml", "PlainText.qml"]
   for (const file of qmlFiles) {

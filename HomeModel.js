@@ -149,6 +149,49 @@ function computeHealthState(configured, connected) {
   return "ok"
 }
 
+function guardedActionForDevice(dev) {
+  if (!dev || !dev.entityId) return null
+  if (dev.domain === "lock") {
+    var lsvc = dev.state === "locked" ? "unlock" : "lock"
+    return {
+      domain: "lock",
+      service: lsvc,
+      key: "lock:" + dev.entityId + ":" + lsvc,
+      labelKey: lsvc === "unlock" ? "action.confirmUnlock" : "action.confirmLock"
+    }
+  }
+  if (dev.domain === "cover") {
+    var csvc = dev.isOn ? "close_cover" : "open_cover"
+    return {
+      domain: "cover",
+      service: csvc,
+      key: "cover:" + dev.entityId + ":" + csvc,
+      labelKey: csvc === "open_cover" ? "action.confirmOpen" : "action.confirmClose"
+    }
+  }
+  return null
+}
+
+function resolveArmedAction(armedKey, dev) {
+  var act = guardedActionForDevice(dev)
+  if (!act) return { guarded: false, match: false, action: null, nextKey: "" }
+  if (String(armedKey || "") === act.key) {
+    return { guarded: true, match: true, action: act, nextKey: "" }
+  }
+  return { guarded: true, match: false, action: act, nextKey: act.key }
+}
+
+function isArmedKeyValidForDevices(armedKey, devices) {
+  var k = String(armedKey || "")
+  if (!k || (k.indexOf("lock:") !== 0 && k.indexOf("cover:") !== 0)) return true
+  var list = toArray(devices)
+  for (var i = 0; i < list.length; i++) {
+    var act = guardedActionForDevice(list[i])
+    if (act && act.key === k) return true
+  }
+  return false
+}
+
 function buildBarTooltip(configured, connected, summary, labels) {
   var L = labels || {}
   var s = summary || {}

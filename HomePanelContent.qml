@@ -99,19 +99,24 @@ Item {
 
   function _toggleDevice(dev) {
     if (!dev || popup.readOnlyMode) return
-    if (dev.domain === "lock") {
-      var svc = dev.state === "locked" ? "unlock" : "lock"
-      popup._armAction("lock:" + dev.entityId, function() {
-        popup.callServiceRequested("lock", svc, dev.entityId, dev.name, null)
-      })
-    } else if (dev.domain === "cover") {
-      var csvc = dev.isOn ? "close_cover" : "open_cover"
-      popup._armAction("cover:" + dev.entityId, function() {
-        popup.callServiceRequested("cover", csvc, dev.entityId, dev.name, null)
-      })
-    } else {
-      popup.callServiceRequested(dev.domain, "toggle", dev.entityId, dev.name, null)
+    var res = Model.resolveArmedAction(popup.armedKey, dev)
+    if (res.guarded) {
+      if (res.match && res.action) {
+        popup.armedKey = ""
+        armTimer.stop()
+        popup.callServiceRequested(res.action.domain, res.action.service, dev.entityId, dev.name, null)
+      } else {
+        popup.armedKey = res.nextKey
+        armTimer.restart()
+      }
+      return
     }
+    popup.callServiceRequested(dev.domain, "toggle", dev.entityId, dev.name, null)
+  }
+
+  function _confirmLabel(dev) {
+    var act = Model.guardedActionForDevice(dev)
+    return act ? strings.t(act.labelKey) : strings.t("action.confirm")
   }
 
   function _stateLabel(dev) {
@@ -131,6 +136,13 @@ Item {
 
   onPastedTokenChanged: {
     if (pastedToken) haTokenInput.text = pastedToken
+  }
+
+  onDevicesListChanged: {
+    if (armedKey && !Model.isArmedKeyValidForDevices(armedKey, devicesList)) {
+      armedKey = ""
+      armTimer.stop()
+    }
   }
 
   Timer {
@@ -631,7 +643,8 @@ Item {
                 readonly property bool isDev: !isScene && !isSensor
                 readonly property bool isOn: Boolean(modelData.isOn)
                 readonly property bool hasDim: isDev && Boolean(modelData.dimmable) && isOn
-                readonly property bool isArmed: popup.armedKey === (modelData.domain + ":" + modelData.entityId)
+                readonly property var guardedAct: Model.guardedActionForDevice(modelData)
+                readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: favCol.width
                 height: hasDim ? Style.space(52) : Style.space(38)
@@ -701,7 +714,7 @@ Item {
                     // Device Toggle button
                     Button {
                       visible: fCard.isDev && !popup.readOnlyMode
-                      text: fCard.isArmed ? strings.t("action.confirm") : popup._stateLabel(fCard.modelData)
+                      text: fCard.isArmed ? popup._confirmLabel(fCard.modelData) : popup._stateLabel(fCard.modelData)
                       fontSize: Style.font.caption
                       bordered: true
                       horizontalPadding: Style.space(8)
@@ -902,7 +915,8 @@ Item {
                 id: dRow
                 required property var modelData
                 readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
-                readonly property bool isArmed: popup.armedKey === (modelData.domain + ":" + modelData.entityId)
+                readonly property var guardedAct: Model.guardedActionForDevice(modelData)
+                readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: devCol.width
                 height: Style.space(36)
@@ -950,7 +964,7 @@ Item {
 
                   Button {
                     visible: !popup.readOnlyMode
-                    text: dRow.isArmed ? strings.t("action.confirm") : popup._stateLabel(dRow.modelData)
+                    text: dRow.isArmed ? popup._confirmLabel(dRow.modelData) : popup._stateLabel(dRow.modelData)
                     fontSize: Style.font.caption
                     bordered: true
                     horizontalPadding: Style.space(8)
