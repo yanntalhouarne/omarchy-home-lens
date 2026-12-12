@@ -720,12 +720,27 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
     if uerr:
         return {"ok": False, "error": uerr}
 
-    tok = str(payload.get("token") or (existing["token"] if existing else "") or "").strip()
+    same_origin = bool(
+        existing
+        and existing["scheme"] == scheme
+        and existing["host"].lower() == host.lower()
+        and int(existing["port"]) == int(port)
+    )
+    raw_tok = str(payload.get("token") or "").strip()
+    if raw_tok:
+        tok = raw_tok
+    elif same_origin and existing is not None:
+        tok = str(existing["token"] or "").strip()
+    else:
+        return {
+            "ok": False,
+            "error": "Enter a fresh Long-Lived Access Token when configuring a different Home Assistant server origin.",
+        }
     if not is_valid_token(tok):
         return {"ok": False, "error": "Enter a valid Home Assistant Long-Lived Access Token."}
 
     pin = normalize_fingerprint(payload.get("pinFingerprint") or "")
-    if not pin and existing and existing["host"] == host and existing["port"] == port:
+    if not pin and same_origin and existing is not None:
         pin = existing.get("pinnedFingerprint", "")
 
     status, _data, err, untrusted = ha_request(scheme, host, port, tok, "GET", "/api/", None, pin, ca_path, timeout=5.5)

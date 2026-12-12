@@ -204,6 +204,78 @@ class HomeHelperTest(unittest.TestCase):
         )
         self.assertTrue(json.loads(cli.stdout.strip())["ok"])
 
+    def test_saved_token_never_reused_across_origin_change(self) -> None:
+        received_requests: list[tuple[str, str | None]] = []
+
+        class SpyHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                received_requests.append((self.path, self.headers.get("Authorization")))
+                body = b'{"message":"API running."}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv_a = _TestServer(("127.0.0.1", 0), SpyHandler)
+        srv_b = _TestServer(("127.0.0.1", 0), SpyHandler)
+        port_a = srv_a.server_address[1]
+        port_b = srv_b.server_address[1]
+        th_a = threading.Thread(target=srv_a.serve_forever, daemon=True)
+        th_b = threading.Thread(target=srv_b.serve_forever, daemon=True)
+        th_a.start()
+        th_b.start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                cpath = os.path.join(td, "credentials.json")
+                tok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.originboundtoken1234"
+                HH._write_creds({
+                    "baseUrl": f"http://127.0.0.1:{port_a}",
+                    "token": tok,
+                    "pinnedFingerprint": "",
+                }, creds_path=cpath)
+
+                # Changing port with blank token must fail BEFORE sending any request to server B
+                res_port = HH.cmd_save_config(
+                    json.dumps({"url": f"http://127.0.0.1:{port_b}", "token": ""}),
+                    creds_path=cpath,
+                )
+                self.assertFalse(res_port["ok"])
+                self.assertIn("origin", res_port["error"].lower())
+                self.assertEqual(received_requests, [])
+
+                # Changing host (127.0.0.1 -> localhost) with blank token must also fail with zero requests
+                res_host = HH.cmd_save_config(
+                    json.dumps({"url": f"http://localhost:{port_a}", "token": ""}),
+                    creds_path=cpath,
+                )
+                self.assertFalse(res_host["ok"])
+                self.assertEqual(received_requests, [])
+
+                # Changing scheme (http -> https) with blank token must also fail with zero requests
+                res_scheme = HH.cmd_save_config(
+                    json.dumps({"url": f"https://127.0.0.1:{port_a}", "token": ""}),
+                    creds_path=cpath,
+                )
+                self.assertFalse(res_scheme["ok"])
+                self.assertEqual(received_requests, [])
+
+                # Same exact origin (e.g., re-saving/pinning on same scheme+host+port) succeeds
+                res_same = HH.cmd_save_config(
+                    json.dumps({"url": f"http://127.0.0.1:{port_a}", "token": ""}),
+                    creds_path=cpath,
+                )
+                self.assertTrue(res_same["ok"])
+                self.assertEqual(len(received_requests), 1)
+        finally:
+            srv_a.shutdown()
+            srv_a.server_close()
+            srv_b.shutdown()
+            srv_b.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
