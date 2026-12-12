@@ -1,0 +1,1195 @@
+import QtQuick
+import QtQuick.Layouts
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "HomeModel.js" as Model
+
+// 4-tab Home Assistant cockpit hosted inside KeyboardPanel:
+//   1. Favorites — pinned lights (with inline brightness bar), switches, guarded locks, scenes
+//   2. Devices   — searchable Lights/Switches/Fans/Locks/Covers + 2-click All Lights Off
+//   3. Sensors   — thermostats (- / + target temp) + live temperature/humidity/power/door sensors
+//   4. Scenes    — 1-click Home Assistant Scenes & Scripts + inline connection setup
+Item {
+  id: popup
+
+  required property var strings
+  property bool open: false
+  property string activeTab: "favorites"
+  property bool configured: false
+  property bool connected: false
+  property string baseUrl: ""
+  property bool readOnlyMode: false
+  property bool tlsUntrusted: false
+  property string pendingFingerprint: ""
+  property string pendingFingerprintHex: ""
+  property string pendingUrl: ""
+  property string lastError: ""
+
+  property var devicesList: []
+  property var thermostatsList: []
+  property var sensorsList: []
+  property var scenesList: []
+  property var summaryInfo: ({ lightsOn: 0, lightsTotal: 0, devicesTotal: 0, sensorsTotal: 0, scenesTotal: 0 })
+  property string favoritesCsv: ""
+
+  property bool loadingSnapshot: false
+  property bool savingConfig: false
+  property bool scanningHa: false
+  property bool scanDone: false
+  property var discoveredServers: []
+  property string pastedToken: ""
+  property string toastText: ""
+  property bool toastIsError: false
+
+  // Local view state
+  property string searchQuery: ""
+  property string domainFilter: "all"
+  property bool showSetup: false
+  property bool showGuide: false
+  property string prePinUrl: ""
+  property string prePinHex: ""
+  property string armedKey: ""
+
+  signal tabSelected(string tab)
+  signal closeRequested()
+  signal refreshRequested()
+  signal discoverRequested()
+  signal pasteTokenRequested()
+  signal saveConfigRequested(string urlVal, string tokenVal, string pinHex)
+  signal clearConfigRequested()
+  signal callServiceRequested(string domain, string service, string entityId, string label, var extra)
+  signal toggleFavoriteRequested(string entityId)
+  signal openHaWebRequested(string pathSuffix)
+
+  implicitWidth: Style.space(544)
+  implicitHeight: mainCol.implicitHeight
+  readonly property alias defaultFocusTarget: keySink
+
+  readonly property color fg: Commons.Color.popups.text
+  readonly property color muted: Commons.Color.muted
+  readonly property color accent: Commons.Color.accent
+  readonly property color warnCol: Commons.Color.warning
+  readonly property color critCol: Commons.Color.urgent
+  readonly property color okCol: "#34d399"
+  readonly property color cardBg: Qt.rgba(fg.r, fg.g, fg.b, 0.04)
+  readonly property color cardBorder: Qt.rgba(fg.r, fg.g, fg.b, 0.11)
+  readonly property color inputBg: Qt.rgba(fg.r, fg.g, fg.b, 0.06)
+
+  readonly property bool setupVisible: showSetup || !configured || tlsUntrusted
+  readonly property var favoriteItems: Model.collectFavorites(devicesList, scenesList, sensorsList, favoritesCsv)
+  readonly property var filteredDevices: Model.filterDevices(devicesList, searchQuery, domainFilter)
+
+  function _cardRadius() {
+    var cr = Style.cornerRadius
+    if (cr <= 0) return Style.space(4)
+    return Math.min(cr, Style.space(8))
+  }
+
+  function _armAction(key, callback) {
+    if (armedKey === key) {
+      armedKey = ""
+      armTimer.stop()
+      callback()
+    } else {
+      armedKey = key
+      armTimer.restart()
+    }
+  }
+
+  function _toggleDevice(dev) {
+    if (!dev || popup.readOnlyMode) return
+    if (dev.domain === "lock") {
+      var svc = dev.state === "locked" ? "unlock" : "lock"
+      popup._armAction("lock:" + dev.entityId, function() {
+        popup.callServiceRequested("lock", svc, dev.entityId, dev.name, null)
+      })
+    } else if (dev.domain === "cover") {
+      var csvc = dev.isOn ? "close_cover" : "open_cover"
+      popup._armAction("cover:" + dev.entityId, function() {
+        popup.callServiceRequested("cover", csvc, dev.entityId, dev.name, null)
+      })
+    } else {
+      popup.callServiceRequested(dev.domain, "toggle", dev.entityId, dev.name, null)
+    }
+  }
+
+  function _stateLabel(dev) {
+    if (!dev) return ""
+    if (dev.domain === "lock") return dev.state === "locked" ? strings.t("devices.locked") : strings.t("devices.unlocked")
+    if (dev.domain === "cover") return dev.isOn ? strings.t("devices.open") : strings.t("devices.closed")
+    if (dev.isOn && dev.dimmable && Number(dev.brightnessPct) > 0) return dev.brightnessPct + "%"
+    return dev.isOn ? strings.t("devices.on") : strings.t("devices.off")
+  }
+
+  function onConfigSaved() {
+    showSetup = false
+    prePinUrl = ""
+    prePinHex = ""
+    haTokenInput.text = ""
+  }
+
+  onPastedTokenChanged: {
+    if (pastedToken) haTokenInput.text = pastedToken
+  }
+
+  Timer {
+    id: armTimer
+    interval: 4500
+    onTriggered: popup.armedKey = ""
+  }
+
+  onOpenChanged: {
+    if (open) {
+      keySink.forceActiveFocus()
+      if (!configured && !haUrlInput.text.trim() && baseUrl) haUrlInput.text = baseUrl
+    } else {
+      armedKey = ""
+      armTimer.stop()
+    }
+  }
+
+  Item {
+    id: keySink
+    focus: true
+    Keys.onPressed: function(event) {
+      if (event.key === Qt.Key_Escape) {
+        if (popup.showSetup && popup.configured) popup.showSetup = false
+        else if (popup.armedKey) popup.armedKey = ""
+        else popup.closeRequested()
+        event.accepted = true
+        return
+      }
+      if (searchInput.activeFocus || haUrlInput.activeFocus || haTokenInput.activeFocus) return
+      if (event.key === Qt.Key_R) { popup.refreshRequested(); event.accepted = true }
+      else if (event.key === Qt.Key_1) { popup.tabSelected("favorites"); event.accepted = true }
+      else if (event.key === Qt.Key_2) { popup.tabSelected("devices"); event.accepted = true }
+      else if (event.key === Qt.Key_3) { popup.tabSelected("climate"); event.accepted = true }
+      else if (event.key === Qt.Key_4) { popup.tabSelected("scenes"); event.accepted = true }
+    }
+  }
+
+  Column {
+    id: mainCol
+    width: parent.width
+    spacing: Style.space(8)
+
+    // ===================== HEADER =====================
+    RowLayout {
+      width: parent.width
+      spacing: Style.space(7)
+
+      Row {
+        spacing: Style.space(7)
+        Layout.alignment: Qt.AlignVCenter
+
+        HomeLensIcon {
+          width: Style.space(18)
+          height: Style.space(18)
+          iconColor: popup.accent
+          anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Column {
+          spacing: 1
+          anchors.verticalCenter: parent.verticalCenter
+
+          PlainText {
+            text: strings.t("plugin.name")
+            color: popup.fg
+            font.family: Style.font.family
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
+
+          PlainText {
+            text: !popup.configured
+              ? strings.t("header.notConfigured")
+              : (!popup.connected
+                  ? strings.t("header.offline")
+                  : strings.t("header.subtitle")
+                      .arg(Number(popup.summaryInfo.lightsOn) || 0)
+                      .arg(Number(popup.summaryInfo.lightsTotal) || 0)
+                      .arg(Number(popup.summaryInfo.devicesTotal) || 0))
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+          }
+        }
+      }
+
+      Item { Layout.fillWidth: true }
+
+      Rectangle {
+        radius: popup._cardRadius()
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+        implicitWidth: tabRow.implicitWidth + Style.space(6)
+        implicitHeight: Style.space(26)
+
+        Row {
+          id: tabRow
+          anchors.centerIn: parent
+          spacing: Style.space(2)
+          Repeater {
+            model: [
+              { id: "favorites", icon: "󰓎", label: strings.t("tab.favorites") },
+              { id: "devices",   icon: "󰌵", label: strings.t("tab.devices") },
+              { id: "climate",   icon: "󰔏", label: strings.t("tab.climate") },
+              { id: "scenes",    icon: "󰁨", label: strings.t("tab.scenes") }
+            ]
+            delegate: Rectangle {
+              id: tBtn
+              required property var modelData
+              readonly property bool active: popup.activeTab === modelData.id && !popup.setupVisible
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: active ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24) : (tHover.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08) : "transparent")
+              implicitWidth: tIn.implicitWidth + Style.space(10)
+              implicitHeight: Style.space(20)
+              HoverHandler { id: tHover }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  popup.showSetup = false
+                  popup.tabSelected(tBtn.modelData.id)
+                }
+              }
+              Row {
+                id: tIn
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+                PlainText { text: tBtn.modelData.icon; color: tBtn.active ? popup.accent : popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1); anchors.verticalCenter: parent.verticalCenter }
+                PlainText { text: tBtn.modelData.label; color: tBtn.active ? popup.fg : popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1); font.bold: tBtn.active; anchors.verticalCenter: parent.verticalCenter }
+              }
+            }
+          }
+        }
+      }
+
+      Button {
+        iconText: "󰑐"
+        iconSize: Style.font.bodySmall
+        tooltipText: Model.neutralizeMarkup(strings.t("action.refresh"), 48)
+        horizontalPadding: Style.space(4)
+        verticalPadding: Style.space(4)
+        foreground: popup.loadingSnapshot ? popup.accent : popup.muted
+        onClicked: popup.refreshRequested()
+      }
+
+      Button {
+        visible: popup.baseUrl.length > 0
+        iconText: "󰖟"
+        iconSize: Style.font.bodySmall
+        tooltipText: Model.neutralizeMarkup(strings.t("action.openHa"), 48)
+        horizontalPadding: Style.space(4)
+        verticalPadding: Style.space(4)
+        foreground: popup.muted
+        onClicked: popup.openHaWebRequested("/")
+      }
+
+      Button {
+        iconText: "󰌋"
+        iconSize: Style.font.bodySmall
+        tooltipText: Model.neutralizeMarkup(strings.t("action.setup"), 48)
+        horizontalPadding: Style.space(4)
+        verticalPadding: Style.space(4)
+        foreground: popup.setupVisible ? popup.accent : (popup.connected ? popup.okCol : popup.muted)
+        onClicked: {
+          popup.showSetup = !popup.showSetup
+          if (popup.showSetup && !haUrlInput.text.trim() && popup.baseUrl) haUrlInput.text = popup.baseUrl
+        }
+      }
+    }
+
+    // Toast / Error Banner
+    Rectangle {
+      visible: popup.toastText.length > 0 || (popup.lastError.length > 0 && !popup.setupVisible)
+      width: parent.width
+      implicitHeight: visible ? Style.space(26) : 0
+      radius: popup._cardRadius()
+      color: (popup.toastText ? popup.toastIsError : true)
+        ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.16)
+        : Qt.rgba(popup.okCol.r, popup.okCol.g, popup.okCol.b, 0.14)
+      border.width: Style.spacing.hairline
+      border.color: (popup.toastText ? popup.toastIsError : true)
+        ? Qt.rgba(popup.critCol.r, popup.critCol.g, popup.critCol.b, 0.45)
+        : Qt.rgba(popup.okCol.r, popup.okCol.g, popup.okCol.b, 0.40)
+
+      PlainText {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: Style.space(10)
+        anchors.rightMargin: Style.space(10)
+        elide: Text.ElideRight
+        text: popup.toastText || popup.lastError
+        color: (popup.toastText ? popup.toastIsError : true) ? popup.critCol : popup.fg
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+
+    // ===================== SETUP / CONNECTION CARD =====================
+    Rectangle {
+      visible: popup.setupVisible
+      width: parent.width
+      implicitHeight: visible ? setupCol.implicitHeight + Style.space(18) : 0
+      radius: popup._cardRadius()
+      color: popup.cardBg
+      border.width: Style.spacing.hairline
+      border.color: popup.tlsUntrusted ? Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.65) : Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.45)
+
+      Column {
+        id: setupCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: Style.space(9)
+        spacing: Style.space(7)
+
+        RowLayout {
+          width: parent.width
+          PlainText { text: strings.t("setup.title"); color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.bold: true; Layout.fillWidth: true }
+          Button {
+            text: popup.scanningHa ? strings.t("action.scanning") : strings.t("action.scan")
+            iconText: "󰍉"
+            fontSize: Math.max(9, Style.font.caption - 1)
+            iconSize: Style.font.caption
+            bordered: true
+            horizontalPadding: Style.space(7)
+            verticalPadding: Style.space(2)
+            foreground: popup.fg
+            accent: popup.accent
+            onClicked: popup.discoverRequested()
+          }
+          Button {
+            text: strings.t("action.howToToken")
+            iconText: "󰋗"
+            fontSize: Math.max(9, Style.font.caption - 1)
+            iconSize: Style.font.caption
+            horizontalPadding: Style.space(6)
+            verticalPadding: Style.space(2)
+            foreground: popup.showGuide ? popup.accent : popup.muted
+            onClicked: popup.showGuide = !popup.showGuide
+          }
+        }
+
+        // Collapsible 2-step HA token guide
+        Rectangle {
+          visible: popup.showGuide
+          width: parent.width
+          implicitHeight: visible ? guideCol.implicitHeight + Style.space(12) : 0
+          radius: Style.space(4)
+          color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.10)
+          border.width: Style.spacing.hairline
+          border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+          Column {
+            id: guideCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(6)
+            spacing: Style.space(3)
+            PlainText { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("setup.guide1"); color: popup.fg; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+            PlainText { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("setup.guide2"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+          }
+        }
+
+        // Discovered HA chips
+        Flow {
+          visible: Model.toArray(popup.discoveredServers).length > 0
+          width: parent.width
+          spacing: Style.space(4)
+          PlainText { text: strings.t("setup.discovered"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+          Repeater {
+            model: Model.toArray(popup.discoveredServers)
+            delegate: Rectangle {
+              id: dsChip
+              required property var modelData
+              radius: Style.space(3)
+              color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16)
+              border.width: Style.spacing.hairline
+              border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.45)
+              implicitWidth: dsTxt.implicitWidth + Style.space(10)
+              implicitHeight: Style.space(19)
+              PlainText { id: dsTxt; anchors.centerIn: parent; text: dsChip.modelData.label + " (" + dsChip.modelData.url + ")"; color: popup.fg; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  haUrlInput.text = dsChip.modelData.url
+                  popup.prePinUrl = dsChip.modelData.url
+                  popup.prePinHex = dsChip.modelData.fingerprintHex || ""
+                }
+              }
+            }
+          }
+        }
+
+        PlainText {
+          visible: popup.scanDone && Model.toArray(popup.discoveredServers).length === 0
+          width: parent.width
+          text: strings.t("setup.noDiscovered")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Math.max(9, Style.font.caption - 1)
+        }
+
+        // URL input
+        Rectangle {
+          width: parent.width
+          implicitHeight: Style.space(28)
+          radius: Style.space(4)
+          color: popup.inputBg
+          border.width: Style.spacing.hairline
+          border.color: haUrlInput.activeFocus ? popup.accent : popup.cardBorder
+          TextInput {
+            id: haUrlInput
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(8)
+            verticalAlignment: TextInput.AlignVCenter
+            color: popup.fg
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            clip: true
+            PlainText { visible: haUrlInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.urlPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+          }
+        }
+
+        // Token input + Paste button
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+          Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(28)
+            radius: Style.space(4)
+            color: popup.inputBg
+            border.width: Style.spacing.hairline
+            border.color: haTokenInput.activeFocus ? popup.accent : popup.cardBorder
+            TextInput {
+              id: haTokenInput
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(8)
+              verticalAlignment: TextInput.AlignVCenter
+              echoMode: TextInput.Password
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              clip: true
+              PlainText { visible: haTokenInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.tokenPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+            }
+          }
+          Button {
+            text: strings.t("action.paste")
+            iconText: "󰅌"
+            fontSize: Style.font.caption
+            iconSize: Style.font.caption
+            bordered: true
+            horizontalPadding: Style.space(8)
+            verticalPadding: Style.space(3)
+            foreground: popup.fg
+            accent: popup.accent
+            onClicked: popup.pasteTokenRequested()
+          }
+        }
+
+        // Self-signed TLS TOFU banner
+        Rectangle {
+          visible: popup.tlsUntrusted && popup.pendingFingerprint.length > 0
+          width: parent.width
+          implicitHeight: visible ? tlsCol.implicitHeight + Style.space(12) : 0
+          radius: Style.space(4)
+          color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.14)
+          border.width: Style.spacing.hairline
+          border.color: Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.55)
+          Column {
+            id: tlsCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: Style.space(6)
+            spacing: Style.space(4)
+            PlainText { width: parent.width; wrapMode: Text.WordWrap; text: strings.t("setup.tlsWarning"); color: popup.warnCol; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1); font.bold: true }
+            PlainText { width: parent.width; wrapMode: Text.WrapAnywhere; text: popup.pendingFingerprint; color: popup.fg; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+            Button {
+              text: strings.t("action.trustPin")
+              iconText: "󰌋"
+              fontSize: Style.font.caption
+              bordered: true
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(2)
+              foreground: popup.warnCol
+              accent: popup.warnCol
+              onClicked: popup.saveConfigRequested(haUrlInput.text.trim() || popup.pendingUrl, haTokenInput.text.trim(), popup.pendingFingerprintHex)
+            }
+          }
+        }
+
+        PlainText {
+          visible: popup.lastError.length > 0 && !popup.tlsUntrusted
+          width: parent.width
+          wrapMode: Text.WordWrap
+          text: popup.lastError
+          color: popup.critCol
+          font.family: Style.font.family
+          font.pixelSize: Math.max(9, Style.font.caption - 1)
+        }
+
+        RowLayout {
+          width: parent.width
+          spacing: Style.space(6)
+          Button {
+            visible: popup.configured
+            text: popup.armedKey === "disconnect" ? strings.t("action.confirm") : strings.t("action.disconnect")
+            fontSize: Style.font.caption
+            horizontalPadding: Style.space(8)
+            verticalPadding: Style.space(3)
+            foreground: popup.armedKey === "disconnect" ? popup.critCol : popup.muted
+            onClicked: popup._armAction("disconnect", function() { popup.clearConfigRequested() })
+          }
+          Item { Layout.fillWidth: true }
+          Button {
+            visible: popup.configured
+            text: strings.t("action.cancel")
+            fontSize: Style.font.caption
+            horizontalPadding: Style.space(8)
+            verticalPadding: Style.space(3)
+            foreground: popup.muted
+            onClicked: popup.showSetup = false
+          }
+          Button {
+            text: popup.savingConfig ? strings.t("action.connecting") : strings.t("action.connect")
+            fontSize: Style.font.caption
+            bordered: true
+            horizontalPadding: Style.space(10)
+            verticalPadding: Style.space(3)
+            foreground: popup.fg
+            accent: popup.accent
+            onClicked: {
+              var u = haUrlInput.text.trim()
+              var pin = (popup.prePinHex && u === popup.prePinUrl) ? popup.prePinHex : ""
+              popup.saveConfigRequested(u, haTokenInput.text.trim(), pin)
+            }
+          }
+        }
+      }
+    }
+
+    // ===================== TAB 1: FAVORITES =====================
+    Column {
+      visible: !popup.setupVisible && popup.activeTab === "favorites"
+      width: parent.width
+      spacing: Style.space(6)
+
+      Rectangle {
+        width: parent.width
+        implicitHeight: Math.min(Style.space(340), Math.max(Style.space(116), favCol.implicitHeight + Style.space(14)))
+        radius: popup._cardRadius()
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+        clip: true
+
+        PlainText {
+          visible: popup.favoriteItems.length === 0
+          anchors.centerIn: parent
+          width: parent.width - Style.space(36)
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          text: popup.configured ? strings.t("fav.empty") : strings.t("fav.setupEmpty")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Flickable {
+          anchors.fill: parent
+          anchors.margins: Style.space(6)
+          contentWidth: width
+          contentHeight: favCol.implicitHeight
+          clip: true
+          interactive: contentHeight > height
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: favCol
+            width: parent.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: popup.favoriteItems
+              delegate: Rectangle {
+                id: fCard
+                required property var modelData
+                readonly property bool isScene: modelData.domain === "scene" || modelData.domain === "script"
+                readonly property bool isSensor: modelData.domain === "sensor" || modelData.domain === "binary_sensor"
+                readonly property bool isDev: !isScene && !isSensor
+                readonly property bool isOn: Boolean(modelData.isOn)
+                readonly property bool hasDim: isDev && Boolean(modelData.dimmable) && isOn
+                readonly property bool isArmed: popup.armedKey === (modelData.domain + ":" + modelData.entityId)
+
+                width: favCol.width
+                height: hasDim ? Style.space(52) : Style.space(38)
+                radius: Math.max(2, popup._cardRadius() - 2)
+                color: isOn
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.13)
+                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.025)
+                border.width: Style.spacing.hairline
+                border.color: isOn
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.42)
+                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+
+                ColumnLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(9)
+                  anchors.rightMargin: Style.space(7)
+                  anchors.topMargin: Style.space(5)
+                  anchors.bottomMargin: Style.space(5)
+                  spacing: Style.space(4)
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(7)
+
+                    PlainText {
+                      text: Model.domainGlyph(fCard.modelData.domain, fCard.modelData.deviceClass || "")
+                      color: fCard.isOn ? popup.accent : popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    PlainText {
+                      text: fCard.modelData.name
+                      color: popup.fg
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: fCard.isOn
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                    }
+
+                    // Sensor value
+                    PlainText {
+                      visible: fCard.isSensor
+                      text: fCard.modelData.value + (fCard.modelData.unit ? (" " + fCard.modelData.unit) : "")
+                      color: popup.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+
+                    // Scene Run button
+                    Button {
+                      visible: fCard.isScene && !popup.readOnlyMode
+                      text: strings.t("action.runScene")
+                      iconText: "󰐊"
+                      fontSize: Style.font.caption
+                      iconSize: Style.font.caption
+                      bordered: true
+                      horizontalPadding: Style.space(8)
+                      verticalPadding: Style.space(2)
+                      foreground: popup.fg
+                      accent: popup.accent
+                      onClicked: popup.callServiceRequested(fCard.modelData.domain, "turn_on", fCard.modelData.entityId, fCard.modelData.name, null)
+                    }
+
+                    // Device Toggle button
+                    Button {
+                      visible: fCard.isDev && !popup.readOnlyMode
+                      text: fCard.isArmed ? strings.t("action.confirm") : popup._stateLabel(fCard.modelData)
+                      fontSize: Style.font.caption
+                      bordered: true
+                      horizontalPadding: Style.space(8)
+                      verticalPadding: Style.space(2)
+                      foreground: fCard.isArmed ? popup.warnCol : (fCard.isOn ? popup.accent : popup.muted)
+                      accent: fCard.isArmed ? popup.warnCol : popup.accent
+                      onClicked: popup._toggleDevice(fCard.modelData)
+                    }
+
+                    // Unpin star
+                    Button {
+                      iconText: "󰓎"
+                      iconSize: Style.font.caption
+                      tooltipText: Model.neutralizeMarkup(strings.t("action.unpin"), 40)
+                      horizontalPadding: Style.space(3)
+                      verticalPadding: Style.space(2)
+                      foreground: popup.warnCol
+                      onClicked: popup.toggleFavoriteRequested(fCard.modelData.entityId)
+                    }
+                  }
+
+                  // Inline clickable brightness bar for active dimmable lights
+                  RowLayout {
+                    visible: fCard.hasDim && !popup.readOnlyMode
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Style.space(18)
+                    spacing: Style.space(6)
+
+                    Rectangle {
+                      id: favBrightTrack
+                      Layout.fillWidth: true
+                      implicitHeight: Style.space(6)
+                      radius: Style.space(3)
+                      color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
+                      Rectangle {
+                        width: parent.width * Math.max(0.04, Math.min(1, (Number(fCard.modelData.brightnessPct) || 0) / 100.0))
+                        height: parent.height
+                        radius: parent.radius
+                        color: popup.accent
+                      }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                          var pct = Math.max(5, Math.min(100, Math.round((mouse.x / Math.max(1, parent.width)) * 100)))
+                          popup.callServiceRequested("light", "turn_on", fCard.modelData.entityId, fCard.modelData.name, { brightnessPct: pct })
+                        }
+                      }
+                    }
+
+                    Row {
+                      spacing: Style.space(3)
+                      Repeater {
+                        model: [25, 50, 75, 100]
+                        delegate: Rectangle {
+                          id: bStep
+                          required property int modelData
+                          radius: Style.space(3)
+                          color: Math.abs((Number(fCard.modelData.brightnessPct) || 0) - modelData) <= 8
+                            ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.28)
+                            : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06)
+                          implicitWidth: bTxt.implicitWidth + Style.space(6)
+                          implicitHeight: Style.space(15)
+                          PlainText { id: bTxt; anchors.centerIn: parent; text: bStep.modelData + "%"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: popup.callServiceRequested("light", "turn_on", fCard.modelData.entityId, fCard.modelData.name, { brightnessPct: bStep.modelData })
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ===================== TAB 2: DEVICES =====================
+    Column {
+      visible: !popup.setupVisible && popup.activeTab === "devices"
+      width: parent.width
+      spacing: Style.space(7)
+
+      RowLayout {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(28)
+          radius: popup._cardRadius()
+          color: popup.inputBg
+          border.width: Style.spacing.hairline
+          border.color: searchInput.activeFocus ? popup.accent : popup.cardBorder
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(6)
+            spacing: Style.space(6)
+            PlainText { text: "󰍉"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+            TextInput {
+              id: searchInput
+              Layout.fillWidth: true
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              clip: true
+              onTextChanged: popup.searchQuery = text
+              PlainText { visible: searchInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("devices.search"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+            }
+          }
+        }
+
+        Button {
+          visible: !popup.readOnlyMode && (Number(popup.summaryInfo.lightsOn) || 0) > 0
+          text: popup.armedKey === "allOff" ? strings.t("action.confirm") : strings.t("action.allLightsOff")
+          iconText: "󰌶"
+          fontSize: Math.max(9, Style.font.caption - 1)
+          iconSize: Style.font.caption
+          bordered: true
+          horizontalPadding: Style.space(7)
+          verticalPadding: Style.space(3)
+          foreground: popup.armedKey === "allOff" ? popup.warnCol : popup.fg
+          accent: popup.warnCol
+          onClicked: popup._armAction("allOff", function() {
+            popup.callServiceRequested("light", "turn_off", "all", strings.t("action.allLightsOff"), null)
+          })
+        }
+      }
+
+      // Domain filter chips
+      Row {
+        spacing: Style.space(4)
+        Repeater {
+          model: [
+            { id: "all",      label: strings.t("devices.filterAll") },
+            { id: "on",       label: strings.t("devices.filterOn") },
+            { id: "lights",   label: strings.t("devices.filterLights") },
+            { id: "switches", label: strings.t("devices.filterSwitches") },
+            { id: "other",    label: strings.t("devices.filterOther") }
+          ]
+          delegate: Rectangle {
+            id: dfChip
+            required property var modelData
+            readonly property bool isSel: popup.domainFilter === modelData.id
+            radius: Style.space(4)
+            color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : popup.cardBg
+            border.width: Style.spacing.hairline
+            border.color: isSel ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55) : popup.cardBorder
+            implicitWidth: dfTxt.implicitWidth + Style.space(12)
+            implicitHeight: Style.space(21)
+            PlainText { id: dfTxt; anchors.centerIn: parent; text: dfChip.modelData.label; color: dfChip.isSel ? popup.fg : popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1); font.bold: dfChip.isSel }
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: popup.domainFilter = dfChip.modelData.id }
+          }
+        }
+      }
+
+      Rectangle {
+        width: parent.width
+        implicitHeight: Math.min(Style.space(296), Math.max(Style.space(110), devCol.implicitHeight + Style.space(14)))
+        radius: popup._cardRadius()
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+        clip: true
+
+        PlainText {
+          visible: popup.filteredDevices.length === 0
+          anchors.centerIn: parent
+          text: strings.t("devices.empty")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Flickable {
+          anchors.fill: parent
+          anchors.margins: Style.space(6)
+          contentWidth: width
+          contentHeight: devCol.implicitHeight
+          clip: true
+          interactive: contentHeight > height
+          boundsBehavior: Flickable.StopAtBounds
+
+          Column {
+            id: devCol
+            width: parent.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: popup.filteredDevices.slice(0, 60)
+              delegate: Rectangle {
+                id: dRow
+                required property var modelData
+                readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
+                readonly property bool isArmed: popup.armedKey === (modelData.domain + ":" + modelData.entityId)
+
+                width: devCol.width
+                height: Style.space(36)
+                radius: Math.max(2, popup._cardRadius() - 2)
+                color: modelData.isOn
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.11)
+                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.025)
+                border.width: Style.spacing.hairline
+                border.color: modelData.isOn
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
+                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.07)
+
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(9)
+                  anchors.rightMargin: Style.space(7)
+                  spacing: Style.space(7)
+
+                  PlainText {
+                    text: Model.domainGlyph(dRow.modelData.domain, "")
+                    color: dRow.modelData.isOn ? popup.accent : popup.muted
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                  }
+
+                  PlainText {
+                    text: dRow.modelData.name
+                    color: popup.fg
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: dRow.modelData.isOn
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+
+                  Button {
+                    iconText: dRow.isFav ? "󰓎" : "󰓒"
+                    iconSize: Style.font.caption
+                    tooltipText: Model.neutralizeMarkup(dRow.isFav ? strings.t("action.unpin") : strings.t("action.pin"), 40)
+                    horizontalPadding: Style.space(3)
+                    verticalPadding: Style.space(2)
+                    foreground: dRow.isFav ? popup.warnCol : popup.muted
+                    onClicked: popup.toggleFavoriteRequested(dRow.modelData.entityId)
+                  }
+
+                  Button {
+                    visible: !popup.readOnlyMode
+                    text: dRow.isArmed ? strings.t("action.confirm") : popup._stateLabel(dRow.modelData)
+                    fontSize: Style.font.caption
+                    bordered: true
+                    horizontalPadding: Style.space(8)
+                    verticalPadding: Style.space(2)
+                    foreground: dRow.isArmed ? popup.warnCol : (dRow.modelData.isOn ? popup.accent : popup.muted)
+                    accent: dRow.isArmed ? popup.warnCol : popup.accent
+                    onClicked: popup._toggleDevice(dRow.modelData)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ===================== TAB 3: CLIMATE & SENSORS =====================
+    Column {
+      visible: !popup.setupVisible && popup.activeTab === "climate"
+      width: parent.width
+      spacing: Style.space(7)
+
+      // Thermostats
+      Column {
+        visible: Model.toArray(popup.thermostatsList).length > 0
+        width: parent.width
+        spacing: Style.space(5)
+
+        Repeater {
+          model: Model.toArray(popup.thermostatsList).slice(0, 4)
+          delegate: Rectangle {
+            id: thCard
+            required property var modelData
+            width: parent.width
+            height: Style.space(48)
+            radius: popup._cardRadius()
+            color: popup.cardBg
+            border.width: Style.spacing.hairline
+            border.color: popup.cardBorder
+
+            RowLayout {
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(10)
+              anchors.rightMargin: Style.space(8)
+              spacing: Style.space(8)
+
+              PlainText { text: "󰔏"; color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.subtitle }
+
+              Column {
+                Layout.fillWidth: true
+                spacing: 1
+                PlainText { text: thCard.modelData.name; color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.bold: true }
+                PlainText {
+                  text: (thCard.modelData.currentTemp !== null ? (thCard.modelData.currentTemp.toFixed(1) + thCard.modelData.unit + " · ") : "") + thCard.modelData.hvacMode
+                  color: popup.muted
+                  font.family: Style.font.family
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                }
+              }
+
+              Button {
+                visible: !popup.readOnlyMode && thCard.modelData.targetTemp !== null
+                text: "−"
+                fontSize: Style.font.bodySmall
+                bordered: true
+                horizontalPadding: Style.space(7)
+                verticalPadding: Style.space(2)
+                foreground: popup.fg
+                accent: popup.accent
+                onClicked: popup.callServiceRequested("climate", "set_temperature", thCard.modelData.entityId, thCard.modelData.name, { temperature: thCard.modelData.targetTemp - 0.5 })
+              }
+
+              PlainText {
+                visible: thCard.modelData.targetTemp !== null
+                text: thCard.modelData.targetTemp !== null ? (thCard.modelData.targetTemp.toFixed(1) + thCard.modelData.unit) : ""
+                color: popup.accent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              Button {
+                visible: !popup.readOnlyMode && thCard.modelData.targetTemp !== null
+                text: "+"
+                fontSize: Style.font.bodySmall
+                bordered: true
+                horizontalPadding: Style.space(7)
+                verticalPadding: Style.space(2)
+                foreground: popup.fg
+                accent: popup.accent
+                onClicked: popup.callServiceRequested("climate", "set_temperature", thCard.modelData.entityId, thCard.modelData.name, { temperature: thCard.modelData.targetTemp + 0.5 })
+              }
+            }
+          }
+        }
+      }
+
+      // 2-column Live Sensor Grid
+      Rectangle {
+        width: parent.width
+        implicitHeight: Math.min(Style.space(240), Math.max(Style.space(96), sensGrid.implicitHeight + Style.space(16)))
+        radius: popup._cardRadius()
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+        clip: true
+
+        PlainText {
+          visible: Model.toArray(popup.sensorsList).length === 0 && Model.toArray(popup.thermostatsList).length === 0
+          anchors.centerIn: parent
+          text: strings.t("climate.empty")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        GridLayout {
+          id: sensGrid
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          columns: 2
+          columnSpacing: Style.space(6)
+          rowSpacing: Style.space(6)
+
+          Repeater {
+            model: Model.toArray(popup.sensorsList).slice(0, 10)
+            delegate: Rectangle {
+              id: sTile
+              required property var modelData
+              Layout.fillWidth: true
+              Layout.preferredWidth: 1
+              implicitHeight: Style.space(36)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: sTile.modelData.active ? Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.14) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.025)
+              border.width: Style.spacing.hairline
+              border.color: sTile.modelData.active ? Qt.rgba(popup.warnCol.r, popup.warnCol.g, popup.warnCol.b, 0.45) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(8)
+                spacing: Style.space(6)
+                PlainText { text: Model.domainGlyph(sTile.modelData.domain, sTile.modelData.deviceClass); color: sTile.modelData.active ? popup.warnCol : popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                PlainText { text: sTile.modelData.name; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1); elide: Text.ElideRight; Layout.fillWidth: true }
+                PlainText { text: sTile.modelData.value + (sTile.modelData.unit ? (" " + sTile.modelData.unit) : ""); color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.bold: true }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ===================== TAB 4: SCENES & SCRIPTS =====================
+    Column {
+      visible: !popup.setupVisible && popup.activeTab === "scenes"
+      width: parent.width
+      spacing: Style.space(6)
+
+      Rectangle {
+        width: parent.width
+        implicitHeight: Math.min(Style.space(310), Math.max(Style.space(100), scGrid.implicitHeight + Style.space(16)))
+        radius: popup._cardRadius()
+        color: popup.cardBg
+        border.width: Style.spacing.hairline
+        border.color: popup.cardBorder
+        clip: true
+
+        PlainText {
+          visible: Model.toArray(popup.scenesList).length === 0
+          anchors.centerIn: parent
+          text: strings.t("scenes.empty")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        GridLayout {
+          id: scGrid
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(8)
+          columns: 2
+          columnSpacing: Style.space(6)
+          rowSpacing: Style.space(6)
+
+          Repeater {
+            model: Model.toArray(popup.scenesList).slice(0, 16)
+            delegate: Rectangle {
+              id: scTile
+              required property var modelData
+              readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
+              Layout.fillWidth: true
+              Layout.preferredWidth: 1
+              implicitHeight: Style.space(38)
+              radius: Math.max(2, popup._cardRadius() - 2)
+              color: scHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
+              border.width: Style.spacing.hairline
+              border.color: scHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.48) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+
+              HoverHandler { id: scHov }
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(6)
+                spacing: Style.space(6)
+
+                PlainText { text: Model.domainGlyph(scTile.modelData.domain, ""); color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                PlainText { text: scTile.modelData.name; color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+
+                Button {
+                  iconText: scTile.isFav ? "󰓎" : "󰓒"
+                  iconSize: Style.font.caption
+                  tooltipText: Model.neutralizeMarkup(scTile.isFav ? strings.t("action.unpin") : strings.t("action.pin"), 40)
+                  horizontalPadding: Style.space(3)
+                  verticalPadding: Style.space(2)
+                  foreground: scTile.isFav ? popup.warnCol : popup.muted
+                  onClicked: popup.toggleFavoriteRequested(scTile.modelData.entityId)
+                }
+
+                Button {
+                  visible: !popup.readOnlyMode
+                  text: strings.t("action.runScene")
+                  fontSize: Math.max(9, Style.font.caption - 1)
+                  bordered: true
+                  horizontalPadding: Style.space(7)
+                  verticalPadding: Style.space(2)
+                  foreground: popup.fg
+                  accent: popup.accent
+                  onClicked: popup.callServiceRequested(scTile.modelData.domain, "turn_on", scTile.modelData.entityId, scTile.modelData.name, null)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

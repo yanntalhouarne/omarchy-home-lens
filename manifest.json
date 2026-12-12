@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.yanntalhouarne.home-lens",
+  "name": "HomeLens",
+  "version": "1.0.0",
+  "author": "Yann Talhouarne",
+  "license": "MIT",
+  "description": "Native Home Assistant cockpit for Omarchy: pinned favorites, lights with inline brightness bars, switches, thermostats, sensors, 1-click scenes, and zero-terminal setup",
+  "homepage": "https://github.com/yanntalhouarne/omarchy-home-lens",
+  "repository": "https://github.com/yanntalhouarne/omarchy-home-lens",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "HomeLens",
+    "description": "Control Home Assistant lights, switches, thermostats, scenes, and sensors straight from your Omarchy top bar with 1-click LAN/VPN discovery and TOFU TLS pinning",
+    "category": "Desktop",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  },
+  "settings": {
+    "defaults": {
+      "refreshIntervalSec": 15,
+      "showBarCount": false,
+      "readOnlyMode": false,
+      "favorites": ""
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Background poll interval (seconds)",
+        "description": "How often HomeLens refreshes entity states and light counts while closed.",
+        "defaultValue": 15,
+        "min": 8,
+        "max": 120
+      },
+      {
+        "key": "showBarCount",
+        "type": "boolean",
+        "label": "Show active lights count beside icon",
+        "description": "Display the number of lights currently turned on beside the HomeLens bar icon.",
+        "defaultValue": false
+      },
+      {
+        "key": "readOnlyMode",
+        "type": "boolean",
+        "label": "Read-only UI mode",
+        "description": "Hide toggle, brightness, thermostat, and scene trigger actions for monitoring-only usage.",
+        "defaultValue": false
+      },
+      {
+        "key": "favorites",
+        "type": "string",
+        "label": "Pinned favorite entity IDs",
+        "description": "Comma-separated Home Assistant entity IDs pinned to the Favorites tab (managed via star icons in the popup).",
+        "defaultValue": ""
+      }
+    ]
+  }
+}
