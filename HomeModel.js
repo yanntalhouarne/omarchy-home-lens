@@ -194,6 +194,37 @@ function collectFavorites(devices, scenes, sensors, favCsv) {
   return out
 }
 
+function activeDimmableLightIds(devices) {
+  var ds = toArray(devices)
+  var leaves = []
+  var groups = []
+  for (var i = 0; i < ds.length; i++) {
+    var d = ds[i]
+    if (!d || d.domain !== "light" || !d.isOn || !d.dimmable || !ENTITY_RE.test(String(d.entityId || ""))) continue
+    if (d.isGroup) groups.push(d.entityId)
+    else leaves.push(d.entityId)
+  }
+  return leaves.length > 0 ? leaves : groups
+}
+
+function averageActiveBrightness(devices) {
+  var ds = toArray(devices)
+  var leafSum = 0
+  var leafCnt = 0
+  var grpSum = 0
+  var grpCnt = 0
+  for (var i = 0; i < ds.length; i++) {
+    var d = ds[i]
+    if (!d || d.domain !== "light" || !d.isOn || !d.dimmable) continue
+    var pct = Math.max(0, Math.min(100, Number(d.brightnessPct) || 0))
+    if (d.isGroup) { grpSum += pct; grpCnt++ }
+    else { leafSum += pct; leafCnt++ }
+  }
+  if (leafCnt > 0) return Math.round(leafSum / leafCnt)
+  if (grpCnt > 0) return Math.round(grpSum / grpCnt)
+  return 0
+}
+
 function domainGlyph(domain, deviceClass) {
   if (domain === "light") return "󰌵"
   if (domain === "switch" || domain === "input_boolean") return "󰔡"
@@ -311,12 +342,12 @@ function buildBarTooltip(configured, connected, summary, labels, activeInstanceN
 
 function buildDemoState() {
   var devices = [
-    { entityId: "light.office_desk", domain: "light", name: "Office Desk Lamp", state: "on", isOn: true, dimmable: true, brightnessPct: 80, guarded: false },
-    { entityId: "light.living_room", domain: "light", name: "Living Room Ceiling", state: "on", isOn: true, dimmable: true, brightnessPct: 60, guarded: false },
-    { entityId: "light.kitchen_strip", domain: "light", name: "Kitchen Under-Cabinet", state: "on", isOn: true, dimmable: true, brightnessPct: 45, guarded: false },
-    { entityId: "switch.coffee_espresso", domain: "switch", name: "Espresso Machine", state: "on", isOn: true, dimmable: false, brightnessPct: -1, guarded: false },
-    { entityId: "light.bedroom_lamp", domain: "light", name: "Bedroom Nightstand", state: "off", isOn: false, dimmable: true, brightnessPct: 0, guarded: false },
-    { entityId: "lock.front_door", domain: "lock", name: "Front Door Lock", state: "locked", isOn: false, dimmable: false, brightnessPct: -1, guarded: true }
+    { entityId: "light.living_room", domain: "light", name: "Living Room Lights", state: "on", isOn: true, dimmable: true, brightnessPct: 60, isGroup: true, memberCount: 3, guarded: false },
+    { entityId: "light.office_desk", domain: "light", name: "Office Desk Lamp", state: "on", isOn: true, dimmable: true, brightnessPct: 80, isGroup: false, memberCount: 0, guarded: false },
+    { entityId: "light.kitchen_strip", domain: "light", name: "Kitchen Under-Cabinet", state: "on", isOn: true, dimmable: true, brightnessPct: 45, isGroup: false, memberCount: 0, guarded: false },
+    { entityId: "switch.coffee_espresso", domain: "switch", name: "Espresso Machine", state: "on", isOn: true, dimmable: false, brightnessPct: -1, isGroup: false, memberCount: 0, guarded: false },
+    { entityId: "light.bedroom_lamp", domain: "light", name: "Bedroom Nightstand", state: "off", isOn: false, dimmable: true, brightnessPct: 0, isGroup: false, memberCount: 0, guarded: false },
+    { entityId: "lock.front_door", domain: "lock", name: "Front Door Lock", state: "locked", isOn: false, dimmable: false, brightnessPct: -1, isGroup: false, memberCount: 0, guarded: true }
   ]
   var thermostats = [
     { entityId: "climate.living_room", domain: "climate", name: "Main Floor Thermostat", hvacMode: "heat", currentTemp: 21.4, targetTemp: 22.0, unit: "°C", hvacModes: ["heat", "cool", "off"] }

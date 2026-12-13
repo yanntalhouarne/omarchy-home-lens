@@ -89,6 +89,8 @@ Item {
   readonly property bool setupVisible: showSetup || !configured || tlsUntrusted
   readonly property var favoriteItems: Model.collectFavorites(devicesList, scenesList, sensorsList, favoritesCsv)
   readonly property var filteredDevices: Model.filterDevices(devicesList, searchQuery, domainFilter)
+  readonly property var activeDimmableIds: Model.activeDimmableLightIds(devicesList)
+  readonly property int avgActiveBrightness: Model.averageActiveBrightness(devicesList)
 
   function _cardRadius() {
     var cr = Style.cornerRadius
@@ -1064,6 +1066,25 @@ Item {
                       Layout.fillWidth: true
                     }
 
+                    Rectangle {
+                      visible: Boolean(fCard.modelData.isGroup)
+                      radius: Style.space(3)
+                      color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16)
+                      border.width: Style.spacing.hairline
+                      border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.40)
+                      implicitWidth: fGrpTxt.implicitWidth + Style.space(8)
+                      implicitHeight: Style.space(15)
+                      PlainText {
+                        id: fGrpTxt
+                        anchors.centerIn: parent
+                        text: strings.t("devices.groupBadge") + (Number(fCard.modelData.memberCount) > 0 ? (" · " + fCard.modelData.memberCount) : "")
+                        color: popup.accent
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(8, Style.font.caption - 2)
+                        font.bold: true
+                      }
+                    }
+
                     // Sensor value
                     PlainText {
                       visible: fCard.isSensor
@@ -1257,6 +1278,92 @@ Item {
         }
       }
 
+      // Master brightness bar for all currently-on dimmable lights
+      Rectangle {
+        visible: !popup.readOnlyMode && popup.activeDimmableIds.length > 0 && (popup.domainFilter === "all" || popup.domainFilter === "on" || popup.domainFilter === "lights")
+        width: parent.width
+        implicitHeight: visible ? Style.space(32) : 0
+        radius: popup._cardRadius()
+        color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.08)
+        border.width: Style.spacing.hairline
+        border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.32)
+
+        RowLayout {
+          anchors.fill: parent
+          anchors.leftMargin: Style.space(9)
+          anchors.rightMargin: Style.space(7)
+          spacing: Style.space(7)
+
+          PlainText { text: "󰌵"; color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          PlainText {
+            text: strings.t("devices.activeLights").arg(popup.activeDimmableIds.length)
+            color: popup.fg
+            font.family: Style.font.family
+            font.pixelSize: Math.max(9, Style.font.caption - 1)
+            font.bold: true
+          }
+
+          Rectangle {
+            id: masterBrightTrack
+            Layout.fillWidth: true
+            implicitHeight: Style.space(6)
+            radius: Style.space(3)
+            color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
+            Rectangle {
+              width: parent.width * Math.max(0.04, Math.min(1, popup.avgActiveBrightness / 100.0))
+              height: parent.height
+              radius: parent.radius
+              color: popup.accent
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: function(mouse) {
+                var ids = popup.activeDimmableIds
+                if (!ids || ids.length === 0) return
+                var pct = Math.max(5, Math.min(100, Math.round((mouse.x / Math.max(1, parent.width)) * 100)))
+                popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { brightnessPct: pct, entityIds: ids })
+              }
+            }
+          }
+
+          PlainText {
+            text: popup.avgActiveBrightness + "%"
+            color: popup.accent
+            font.family: Style.font.family
+            font.pixelSize: Math.max(8, Style.font.caption - 2)
+            font.bold: true
+          }
+
+          Row {
+            spacing: Style.space(3)
+            Repeater {
+              model: [25, 50, 75, 100]
+              delegate: Rectangle {
+                id: mbStep
+                required property int modelData
+                radius: Style.space(3)
+                color: Math.abs(popup.avgActiveBrightness - modelData) <= 8
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.28)
+                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06)
+                implicitWidth: mbTxt.implicitWidth + Style.space(6)
+                implicitHeight: Style.space(16)
+                PlainText { id: mbTxt; anchors.centerIn: parent; text: mbStep.modelData + "%"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    var ids = popup.activeDimmableIds
+                    if (!ids || ids.length === 0) return
+                    popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { brightnessPct: mbStep.modelData, entityIds: ids })
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
       Rectangle {
         width: parent.width
         implicitHeight: Math.min(Style.space(296), Math.max(Style.space(110), devCol.implicitHeight + Style.space(14)))
@@ -1295,11 +1402,12 @@ Item {
                 id: dRow
                 required property var modelData
                 readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
+                readonly property bool hasDim: modelData.domain === "light" && Boolean(modelData.dimmable) && Boolean(modelData.isOn)
                 readonly property var guardedAct: Model.guardedActionForDevice(modelData, popup.activeInstanceId, popup.baseUrl)
                 readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: devCol.width
-                height: Style.space(36)
+                height: hasDim && !popup.readOnlyMode ? Style.space(52) : Style.space(36)
                 radius: Math.max(2, popup._cardRadius() - 2)
                 color: modelData.isOn
                   ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.11)
@@ -1309,49 +1417,127 @@ Item {
                   ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
                   : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.07)
 
-                RowLayout {
+                ColumnLayout {
                   anchors.fill: parent
                   anchors.leftMargin: Style.space(9)
                   anchors.rightMargin: Style.space(7)
-                  spacing: Style.space(7)
+                  anchors.topMargin: Style.space(5)
+                  anchors.bottomMargin: Style.space(5)
+                  spacing: Style.space(4)
 
-                  PlainText {
-                    text: Model.domainGlyph(dRow.modelData.domain, "")
-                    color: dRow.modelData.isOn ? popup.accent : popup.muted
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                  }
-
-                  PlainText {
-                    text: dRow.modelData.name
-                    color: popup.fg
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.bodySmall
-                    font.bold: dRow.modelData.isOn
-                    elide: Text.ElideRight
+                  RowLayout {
                     Layout.fillWidth: true
+                    spacing: Style.space(7)
+
+                    PlainText {
+                      text: Model.domainGlyph(dRow.modelData.domain, "")
+                      color: dRow.modelData.isOn ? popup.accent : popup.muted
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    PlainText {
+                      text: dRow.modelData.name
+                      color: popup.fg
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: dRow.modelData.isOn
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                      visible: Boolean(dRow.modelData.isGroup)
+                      radius: Style.space(3)
+                      color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16)
+                      border.width: Style.spacing.hairline
+                      border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.40)
+                      implicitWidth: dGrpTxt.implicitWidth + Style.space(8)
+                      implicitHeight: Style.space(15)
+                      PlainText {
+                        id: dGrpTxt
+                        anchors.centerIn: parent
+                        text: strings.t("devices.groupBadge") + (Number(dRow.modelData.memberCount) > 0 ? (" · " + dRow.modelData.memberCount) : "")
+                        color: popup.accent
+                        font.family: Style.font.family
+                        font.pixelSize: Math.max(8, Style.font.caption - 2)
+                        font.bold: true
+                      }
+                    }
+
+                    Button {
+                      iconText: dRow.isFav ? "󰓎" : "󰓒"
+                      iconSize: Style.font.caption
+                      tooltipText: Model.neutralizeMarkup(dRow.isFav ? strings.t("action.unpin") : strings.t("action.pin"), 40)
+                      horizontalPadding: Style.space(3)
+                      verticalPadding: Style.space(2)
+                      foreground: dRow.isFav ? popup.warnCol : popup.muted
+                      onClicked: popup.toggleFavoriteRequested(dRow.modelData.entityId)
+                    }
+
+                    Button {
+                      visible: !popup.readOnlyMode
+                      text: dRow.isArmed ? popup._confirmLabel(dRow.modelData) : popup._stateLabel(dRow.modelData)
+                      fontSize: Style.font.caption
+                      bordered: true
+                      horizontalPadding: Style.space(8)
+                      verticalPadding: Style.space(2)
+                      foreground: dRow.isArmed ? popup.warnCol : (dRow.modelData.isOn ? popup.accent : popup.muted)
+                      accent: dRow.isArmed ? popup.warnCol : popup.accent
+                      onClicked: popup._toggleDevice(dRow.modelData)
+                    }
                   }
 
-                  Button {
-                    iconText: dRow.isFav ? "󰓎" : "󰓒"
-                    iconSize: Style.font.caption
-                    tooltipText: Model.neutralizeMarkup(dRow.isFav ? strings.t("action.unpin") : strings.t("action.pin"), 40)
-                    horizontalPadding: Style.space(3)
-                    verticalPadding: Style.space(2)
-                    foreground: dRow.isFav ? popup.warnCol : popup.muted
-                    onClicked: popup.toggleFavoriteRequested(dRow.modelData.entityId)
-                  }
+                  // Inline clickable brightness bar + presets for active dimmable lights & light groups
+                  RowLayout {
+                    visible: dRow.hasDim && !popup.readOnlyMode
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Style.space(18)
+                    spacing: Style.space(6)
 
-                  Button {
-                    visible: !popup.readOnlyMode
-                    text: dRow.isArmed ? popup._confirmLabel(dRow.modelData) : popup._stateLabel(dRow.modelData)
-                    fontSize: Style.font.caption
-                    bordered: true
-                    horizontalPadding: Style.space(8)
-                    verticalPadding: Style.space(2)
-                    foreground: dRow.isArmed ? popup.warnCol : (dRow.modelData.isOn ? popup.accent : popup.muted)
-                    accent: dRow.isArmed ? popup.warnCol : popup.accent
-                    onClicked: popup._toggleDevice(dRow.modelData)
+                    Rectangle {
+                      Layout.fillWidth: true
+                      implicitHeight: Style.space(6)
+                      radius: Style.space(3)
+                      color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
+                      Rectangle {
+                        width: parent.width * Math.max(0.04, Math.min(1, (Number(dRow.modelData.brightnessPct) || 0) / 100.0))
+                        height: parent.height
+                        radius: parent.radius
+                        color: popup.accent
+                      }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                          var pct = Math.max(5, Math.min(100, Math.round((mouse.x / Math.max(1, parent.width)) * 100)))
+                          popup._emitService("light", "turn_on", dRow.modelData.entityId, dRow.modelData.name, { brightnessPct: pct })
+                        }
+                      }
+                    }
+
+                    Row {
+                      spacing: Style.space(3)
+                      Repeater {
+                        model: [25, 50, 75, 100]
+                        delegate: Rectangle {
+                          id: dbStep
+                          required property int modelData
+                          radius: Style.space(3)
+                          color: Math.abs((Number(dRow.modelData.brightnessPct) || 0) - modelData) <= 8
+                            ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.28)
+                            : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06)
+                          implicitWidth: dbTxt.implicitWidth + Style.space(6)
+                          implicitHeight: Style.space(15)
+                          PlainText { id: dbTxt; anchors.centerIn: parent; text: dbStep.modelData + "%"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+                          MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: popup._emitService("light", "turn_on", dRow.modelData.entityId, dRow.modelData.name, { brightnessPct: dbStep.modelData })
+                          }
+                        }
+                      }
+                    }
                   }
                 }
               }

@@ -57,6 +57,8 @@
   "devices.unlocked": "Ulåst",
   "devices.open": "Åben",
   "devices.closed": "Lukket",
+  "devices.activeLights": "Aktive lys (%1)",
+  "devices.groupBadge": "Gruppe",
 
   "climate.thermostatsTitle": "Termostater",
   "climate.sensorsTitle": "Live sensorer",

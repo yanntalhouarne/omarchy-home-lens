@@ -57,6 +57,8 @@
   "devices.unlocked": "Destrancado",
   "devices.open": "Aberto",
   "devices.closed": "Fechado",
+  "devices.activeLights": "Luzes ativas (%1)",
+  "devices.groupBadge": "Grupo",
 
   "climate.thermostatsTitle": "Termostatos",
   "climate.sensorsTitle": "Sensores ao vivo",

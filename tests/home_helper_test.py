@@ -44,6 +44,16 @@ class HomeHelperTest(unittest.TestCase):
     def test_parse_ha_states_classifies_entities(self) -> None:
         raw = [
             {
+                "entity_id": "light.living_group",
+                "state": "on",
+                "attributes": {
+                    "friendly_name": "Living Lights",
+                    "brightness": 204,
+                    "supported_color_modes": ["brightness"],
+                    "entity_id": ["light.desk", "light.floor"],
+                },
+            },
+            {
                 "entity_id": "light.desk",
                 "state": "on",
                 "attributes": {"friendly_name": "Desk Lamp", "brightness": 128, "supported_color_modes": ["brightness"]},
@@ -80,15 +90,19 @@ class HomeHelperTest(unittest.TestCase):
             },
         ]
         parsed = HH.parse_ha_states(raw)
-        self.assertEqual(len(parsed["devices"]), 2)
-        self.assertEqual(parsed["devices"][0]["entityId"], "light.desk")
-        self.assertEqual(parsed["devices"][0]["brightnessPct"], 50)
-        self.assertTrue(parsed["devices"][1]["guarded"])
+        self.assertEqual(len(parsed["devices"]), 3)
+        self.assertEqual(parsed["devices"][0]["entityId"], "light.living_group")
+        self.assertTrue(parsed["devices"][0]["isGroup"])
+        self.assertEqual(parsed["devices"][0]["memberCount"], 2)
+        self.assertEqual(parsed["devices"][1]["entityId"], "light.desk")
+        self.assertFalse(parsed["devices"][1]["isGroup"])
+        self.assertEqual(parsed["devices"][1]["brightnessPct"], 50)
+        self.assertTrue(parsed["devices"][2]["guarded"])
         self.assertEqual(len(parsed["thermostats"]), 1)
         self.assertEqual(len(parsed["sensors"]), 1)
         self.assertEqual(len(parsed["scenes"]), 1)
-        self.assertEqual(parsed["summary"]["lightsOn"], 1)
-        self.assertEqual(parsed["summary"]["lightsTotal"], 1)
+        self.assertEqual(parsed["summary"]["lightsOn"], 2)
+        self.assertEqual(parsed["summary"]["lightsTotal"], 2)
 
     def test_service_allowlist_and_bulk_all_restriction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -107,6 +121,12 @@ class HomeHelperTest(unittest.TestCase):
             r3 = HH.cmd_call_service(json.dumps({"domain": "lock", "service": "unlock", "entityId": "all"}), creds_path=cpath)
             self.assertFalse(r3["ok"])
             self.assertIn("light.turn_off", r3["error"])
+
+            # Bulk entityIds refused for non-brightness / non-light entities
+            r4 = HH.cmd_call_service(json.dumps({"domain": "lock", "service": "unlock", "entityIds": ["lock.front_door"]}), creds_path=cpath)
+            self.assertFalse(r4["ok"])
+            r5 = HH.cmd_call_service(json.dumps({"domain": "light", "service": "turn_on", "entityIds": ["light.a", "switch.b"], "brightnessPct": 50}), creds_path=cpath)
+            self.assertFalse(r5["ok"])
 
     def test_private_creds_storage_fifo_safety_and_legacy_lockdown(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -377,13 +397,18 @@ class HomeHelperTest(unittest.TestCase):
                 self.assertEqual(calls_a, [])
                 self.assertEqual(calls_b, [])
 
-                # Matching active instance (Cabin) calls ONLY Cabin!
+                # Matching active instance (Cabin) calls ONLY Cabin (including batch light brightness)!
                 ok_b = HH.cmd_call_service(json.dumps({
                     "domain": "light", "service": "toggle", "entityId": "light.main",
                     "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
                 }), creds_path=cpath)
                 self.assertTrue(ok_b["ok"], ok_b)
-                self.assertEqual(len(calls_b), 1)
+                ok_batch = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityIds": ["light.main", "light.desk"],
+                    "brightnessPct": 50, "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertTrue(ok_batch["ok"], ok_batch)
+                self.assertEqual(len(calls_b), 2)
                 self.assertEqual(calls_a, [])
 
                 # 4. Switch active instance back to "default" (Home) and call Home!

@@ -276,6 +276,7 @@ BarWidget {
     if (extra) {
       if (extra.brightnessPct !== undefined) req.brightnessPct = extra.brightnessPct
       if (extra.temperature !== undefined) req.temperature = extra.temperature
+      if (extra.entityIds && extra.entityIds.length > 0) req.entityIds = extra.entityIds
     }
     svcProc.buf = ""
     svcProc.reqEpoch = root.configEpoch

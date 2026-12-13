@@ -601,6 +601,8 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
             is_on = state_val.lower() in ("on", "open", "unlocked")
             brightness_pct = -1
             dimmable = False
+            is_group = False
+            member_count = 0
             if domain == "light":
                 scm = attrs.get("supported_color_modes") or []
                 if isinstance(scm, list) and any(m != "onoff" for m in scm):
@@ -613,6 +615,10 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
                         brightness_pct = 100 if is_on else 0
                 elif dimmable:
                     brightness_pct = 100 if is_on else 0
+                members = attrs.get("entity_id")
+                if isinstance(members, list) and len(members) > 0:
+                    is_group = True
+                    member_count = len(members)
             devices.append({
                 "entityId": eid,
                 "domain": domain,
@@ -621,6 +627,8 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
                 "isOn": is_on,
                 "dimmable": dimmable,
                 "brightnessPct": brightness_pct,
+                "isGroup": is_group,
+                "memberCount": member_count,
                 "guarded": domain in ("lock", "cover"),
             })
         elif domain == "climate":
@@ -667,7 +675,7 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
             })
 
     dom_ord = {"light": 0, "switch": 1, "input_boolean": 2, "fan": 3, "lock": 4, "cover": 5}
-    devices.sort(key=lambda d: (0 if d["isOn"] else 1, dom_ord.get(d["domain"], 9), d["name"].lower()))
+    devices.sort(key=lambda d: (0 if d["isOn"] else 1, dom_ord.get(d["domain"], 9), 0 if d.get("isGroup") else 1, d["name"].lower()))
     thermostats.sort(key=lambda t: t["name"].lower())
     sensors.sort(key=lambda s: (0 if s["active"] else 1, s["deviceClass"], s["name"].lower()))
     scenes.sort(key=lambda sc: (0 if sc["domain"] == "scene" else 1, sc["name"].lower()))
@@ -1233,15 +1241,35 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
     if domain not in ALLOWED_SERVICES or service not in ALLOWED_SERVICES[domain]:
         return {"ok": False, "error": "Service not permitted."}
 
-    entity_id = str(payload.get("entityId") or "").strip()
-    if entity_id == "all":
-        if not (domain == "light" and service == "turn_off"):
-            return {"ok": False, "error": "Bulk 'all' target is only permitted for light.turn_off."}
+    raw_ids = payload.get("entityIds")
+    entity_target: Any
+    if isinstance(raw_ids, list):
+        if not (domain == "light" and service == "turn_on" and payload.get("brightnessPct") is not None):
+            return {"ok": False, "error": "Bulk entityIds is only permitted for light.turn_on brightness updates."}
+        valid_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for item in raw_ids[:MAX_DEVICES]:
+            cid = str(item or "").strip()
+            if not ENTITY_ID_RE.match(cid) or not cid.startswith("light."):
+                return {"ok": False, "error": "Invalid light entity ID in batch."}
+            if cid not in seen_ids:
+                seen_ids.add(cid)
+                valid_ids.append(cid)
+        if not valid_ids:
+            return {"ok": False, "error": "No valid light entity IDs provided."}
+        entity_target = valid_ids
+        entity_id = valid_ids[0]
     else:
-        if not ENTITY_ID_RE.match(entity_id):
-            return {"ok": False, "error": "Invalid entity ID."}
-        if entity_id.split(".", 1)[0] != domain:
-            return {"ok": False, "error": "Entity domain mismatch."}
+        entity_id = str(payload.get("entityId") or "").strip()
+        if entity_id == "all":
+            if not (domain == "light" and service == "turn_off"):
+                return {"ok": False, "error": "Bulk 'all' target is only permitted for light.turn_off."}
+        else:
+            if not ENTITY_ID_RE.match(entity_id):
+                return {"ok": False, "error": "Invalid entity ID."}
+            if entity_id.split(".", 1)[0] != domain:
+                return {"ok": False, "error": "Entity domain mismatch."}
+        entity_target = entity_id
 
     exp_id = str(payload.get("expectedInstanceId") or "").strip().lower()
     exp_url = str(payload.get("expectedBaseUrl") or "").strip()
@@ -1260,13 +1288,13 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
             "error": "Active Home Assistant instance changed before action ran; refresh and try again.",
         }
 
-    body: dict[str, Any] = {"entity_id": entity_id}
+    body: dict[str, Any] = {"entity_id": entity_target}
     if domain == "light" and service == "turn_on" and payload.get("brightnessPct") is not None:
         try:
             bp = max(1, min(100, int(payload["brightnessPct"])))
             body["brightness_pct"] = bp
         except (TypeError, ValueError):
-            pass
+            return {"ok": False, "error": "Invalid brightness percentage."}
     if domain == "climate" and service == "set_temperature" and payload.get("temperature") is not None:
         try:
             body["temperature"] = round(float(payload["temperature"]), 1)
@@ -1317,7 +1345,7 @@ def main(argv: list[str]) -> int:
     elif ns.cmd == "clear-config":
         res = cmd_clear_config()
     elif ns.cmd == "call-service":
-        res = cmd_call_service(sys.stdin.read(4096))
+        res = cmd_call_service(sys.stdin.read(16384))
     elif ns.cmd == "read-token-clipboard":
         res = cmd_read_token_clipboard()
     else:

@@ -40,6 +40,9 @@ test("URL sanitization, favorites CSV, filtering, and neutralized tooltips work 
   assert.equal(M.filterDevices(demo.devices, "", "other").length, 1)
   assert.equal(M.filterDevices(demo.devices, "espresso", "all").length, 1)
   assert.equal(M.collectFavorites(demo.devices, demo.scenes, demo.sensors, demo.favoritesCsv).length, 5)
+  // Active dimmable lights prefers leaf lights over light groups & averages brightness
+  assert.deepEqual(Array.from(M.activeDimmableLightIds(demo.devices)), ["light.office_desk", "light.kitchen_strip"])
+  assert.equal(M.averageActiveBrightness(demo.devices), 63)
 
   assert.equal(M.computeHealthState(false, false), "setup")
   assert.equal(M.computeHealthState(true, false), "error")

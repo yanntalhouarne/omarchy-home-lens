@@ -57,6 +57,8 @@
   "devices.unlocked": "解錠",
   "devices.open": "開",
   "devices.closed": "閉",
+  "devices.activeLights": "点灯中の照明 (%1)",
+  "devices.groupBadge": "グループ",
 
   "climate.thermostatsTitle": "サーモスタット",
   "climate.sensorsTitle": "ライブセンサー",

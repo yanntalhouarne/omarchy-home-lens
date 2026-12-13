@@ -57,6 +57,8 @@
   "devices.unlocked": "Entriegelt",
   "devices.open": "Offen",
   "devices.closed": "Geschlossen",
+  "devices.activeLights": "Aktive Lichter (%1)",
+  "devices.groupBadge": "Gruppe",
 
   "climate.thermostatsTitle": "Thermostate",
   "climate.sensorsTitle": "Live-Sensoren",
