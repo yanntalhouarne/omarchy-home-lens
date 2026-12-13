@@ -275,6 +275,9 @@ BarWidget {
     }
     if (extra) {
       if (extra.brightnessPct !== undefined) req.brightnessPct = extra.brightnessPct
+      if (extra.rgbColor !== undefined) req.rgbColor = extra.rgbColor
+      if (extra.colorTempKelvin !== undefined) req.colorTempKelvin = extra.colorTempKelvin
+      if (extra.effect !== undefined) req.effect = extra.effect
       if (extra.temperature !== undefined) req.temperature = extra.temperature
       if (extra.entityIds && extra.entityIds.length > 0) req.entityIds = extra.entityIds
     }

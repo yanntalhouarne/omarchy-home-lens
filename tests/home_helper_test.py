@@ -49,7 +49,13 @@ class HomeHelperTest(unittest.TestCase):
                 "attributes": {
                     "friendly_name": "Living Lights",
                     "brightness": 204,
-                    "supported_color_modes": ["brightness"],
+                    "supported_color_modes": ["rgb", "color_temp"],
+                    "rgb_color": [255, 128, 0],
+                    "color_temp_kelvin": 2700,
+                    "min_color_temp_kelvin": 2200,
+                    "max_color_temp_kelvin": 6500,
+                    "effect_list": ["Candle", "Aurora"],
+                    "effect": "Candle",
                     "entity_id": ["light.desk", "light.floor"],
                 },
             },
@@ -76,7 +82,11 @@ class HomeHelperTest(unittest.TestCase):
             {
                 "entity_id": "scene.movie_night",
                 "state": "scening",
-                "attributes": {"friendly_name": "Movie Night"},
+                "attributes": {
+                    "friendly_name": "Movie Night",
+                    "group_name": "Living Room",
+                    "entity_id": ["light.living_group"],
+                },
             },
             {
                 "entity_id": "sensor.ignored_diag",
@@ -94,6 +104,14 @@ class HomeHelperTest(unittest.TestCase):
         self.assertEqual(parsed["devices"][0]["entityId"], "light.living_group")
         self.assertTrue(parsed["devices"][0]["isGroup"])
         self.assertEqual(parsed["devices"][0]["memberCount"], 2)
+        self.assertEqual(parsed["devices"][0]["memberIds"], ["light.desk", "light.floor"])
+        self.assertTrue(parsed["devices"][0]["supportsColor"])
+        self.assertTrue(parsed["devices"][0]["supportsColorTemp"])
+        self.assertEqual(parsed["devices"][0]["rgbHex"], "#ff8000")
+        self.assertEqual(parsed["devices"][0]["colorTempKelvin"], 2700)
+        self.assertEqual(parsed["devices"][0]["minKelvin"], 2200)
+        self.assertEqual(parsed["devices"][0]["effects"], ["Candle", "Aurora"])
+        self.assertEqual(parsed["devices"][0]["effect"], "Candle")
         self.assertEqual(parsed["devices"][1]["entityId"], "light.desk")
         self.assertFalse(parsed["devices"][1]["isGroup"])
         self.assertEqual(parsed["devices"][1]["brightnessPct"], 50)
@@ -101,6 +119,8 @@ class HomeHelperTest(unittest.TestCase):
         self.assertEqual(len(parsed["thermostats"]), 1)
         self.assertEqual(len(parsed["sensors"]), 1)
         self.assertEqual(len(parsed["scenes"]), 1)
+        self.assertEqual(parsed["scenes"][0]["groupName"], "Living Room")
+        self.assertEqual(parsed["scenes"][0]["targetEntityIds"], ["light.living_group"])
         self.assertEqual(parsed["summary"]["lightsOn"], 2)
         self.assertEqual(parsed["summary"]["lightsTotal"], 2)
 
@@ -397,7 +417,7 @@ class HomeHelperTest(unittest.TestCase):
                 self.assertEqual(calls_a, [])
                 self.assertEqual(calls_b, [])
 
-                # Matching active instance (Cabin) calls ONLY Cabin (including batch light brightness)!
+                # Matching active instance (Cabin) calls ONLY Cabin (including batch light brightness/color/temp/effect)!
                 ok_b = HH.cmd_call_service(json.dumps({
                     "domain": "light", "service": "toggle", "entityId": "light.main",
                     "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
@@ -408,7 +428,44 @@ class HomeHelperTest(unittest.TestCase):
                     "brightnessPct": 50, "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
                 }), creds_path=cpath)
                 self.assertTrue(ok_batch["ok"], ok_batch)
-                self.assertEqual(len(calls_b), 2)
+                ok_rgb = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityIds": ["light.main", "light.desk"],
+                    "rgbColor": [255, 140, 0], "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertTrue(ok_rgb["ok"], ok_rgb)
+                ok_ct = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityId": "light.main",
+                    "colorTempKelvin": 2700, "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertTrue(ok_ct["ok"], ok_ct)
+                ok_eff = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityId": "light.main",
+                    "effect": "Aurora", "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertTrue(ok_eff["ok"], ok_eff)
+                # Reject conflicting rgbColor + colorTempKelvin, out-of-range RGB/Kelvin, and control chars in effect
+                bad_both = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityId": "light.main",
+                    "rgbColor": [255, 0, 0], "colorTempKelvin": 2700,
+                    "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertFalse(bad_both["ok"])
+                bad_rgb = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityId": "light.main",
+                    "rgbColor": [300, 0, 0], "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertFalse(bad_rgb["ok"])
+                bad_ct = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityId": "light.main",
+                    "colorTempKelvin": 500, "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertFalse(bad_ct["ok"])
+                bad_eff = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "turn_on", "entityId": "light.main",
+                    "effect": "Bad\nEffect", "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertFalse(bad_eff["ok"])
+                self.assertEqual(len(calls_b), 5)
                 self.assertEqual(calls_a, [])
 
                 # 4. Switch active instance back to "default" (Home) and call Home!

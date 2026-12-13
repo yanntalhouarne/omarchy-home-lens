@@ -42,7 +42,26 @@ test("URL sanitization, favorites CSV, filtering, and neutralized tooltips work 
   assert.equal(M.collectFavorites(demo.devices, demo.scenes, demo.sensors, demo.favoritesCsv).length, 5)
   // Active dimmable lights prefers leaf lights over light groups & averages brightness
   assert.deepEqual(Array.from(M.activeDimmableLightIds(demo.devices)), ["light.office_desk", "light.kitchen_strip"])
+  assert.deepEqual(Array.from(M.activeColorLightIds(demo.devices)), ["light.office_desk", "light.kitchen_strip"])
+  assert.deepEqual(Array.from(M.activeColorTempLightIds(demo.devices)), ["light.office_desk", "light.kitchen_strip"])
   assert.equal(M.averageActiveBrightness(demo.devices), 63)
+
+  // Light color spectrum, Kelvin clamping, live tint, matching scenes, and scene filtering
+  assert.deepEqual(Array.from(M.hueFractionToRgb(0)), [255, 0, 0])
+  assert.deepEqual(Array.from(M.hueFractionToRgb(1 / 3)), [0, 255, 0])
+  assert.deepEqual(Array.from(M.hueFractionToRgb(2 / 3)), [0, 0, 255])
+  assert.equal(M.lightDisplayColorHex(demo.devices[0]), "#ff9e44")
+  assert.equal(M.lightDisplayColorHex({ domain: "light", isOn: true, rgbHex: "", colorTempKelvin: 2700 }), "#ffc478")
+  assert.equal(M.lightDisplayColorHex(demo.devices[4]), "")
+  assert.equal(M.clampKelvinForLight({ minKelvin: 2200, maxKelvin: 5000 }, 6000), 5000)
+  assert.equal(M.clampKelvinForLight({ minKelvin: 2200, maxKelvin: 5000 }, 2000), 2200)
+  const lrScenes = M.matchingScenesForLight(demo.devices[0], demo.scenes)
+  assert.ok(lrScenes.some((s) => s.entityId === "scene.movie_night"))
+  assert.ok(lrScenes.some((s) => s.entityId === "scene.focus_work")) // matched via group member light.office_desk
+  assert.equal(M.hasLightExtras(demo.devices[0], demo.scenes), true)
+  assert.equal(M.hasLightExtras(demo.devices[3], demo.scenes), false)
+  assert.equal(M.filterScenes(demo.scenes, "living room").length, 2)
+  assert.equal(M.filterScenes(demo.scenes, "focus").length, 1)
 
   assert.equal(M.computeHealthState(false, false), "setup")
   assert.equal(M.computeHealthState(true, false), "error")

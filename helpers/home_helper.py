@@ -68,6 +68,8 @@ SENSOR_CLASSES = {
     "temperature", "humidity", "power", "energy", "battery",
     "illuminance", "carbon_dioxide", "pm25", "pressure",
 }
+COLOR_MODES = {"rgb", "rgbw", "rgbww", "hs", "xy"}
+EFFECT_MAX_LEN = 64
 BINARY_CLASSES = {
     "door", "window", "motion", "occupancy", "presence",
     "moisture", "smoke", "gas", "garage_door", "lock",
@@ -603,10 +605,24 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
             dimmable = False
             is_group = False
             member_count = 0
+            member_ids: list[str] = []
+            supports_color = False
+            supports_color_temp = False
+            rgb_hex = ""
+            color_temp_kelvin = 0
+            min_kelvin = 2000
+            max_kelvin = 6500
+            effects: list[str] = []
+            cur_effect = ""
             if domain == "light":
-                scm = attrs.get("supported_color_modes") or []
-                if isinstance(scm, list) and any(m != "onoff" for m in scm):
+                raw_scm = attrs.get("supported_color_modes") or []
+                scm = [str(m).strip().lower() for m in raw_scm if m] if isinstance(raw_scm, list) else []
+                if any(m != "onoff" for m in scm):
                     dimmable = True
+                if any(m in COLOR_MODES for m in scm):
+                    supports_color = True
+                if "color_temp" in scm:
+                    supports_color_temp = True
                 if attrs.get("brightness") is not None:
                     dimmable = True
                     try:
@@ -615,10 +631,84 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
                         brightness_pct = 100 if is_on else 0
                 elif dimmable:
                     brightness_pct = 100 if is_on else 0
+
+                raw_rgb = attrs.get("rgb_color")
+                if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) == 3:
+                    try:
+                        r, g, b = (max(0, min(255, int(round(float(c))))) for c in raw_rgb)
+                        rgb_hex = f"#{r:02x}{g:02x}{b:02x}"
+                        if not scm:
+                            supports_color = True
+                    except (TypeError, ValueError):
+                        pass
+
+                raw_k = attrs.get("color_temp_kelvin")
+                if raw_k is not None and not isinstance(raw_k, bool):
+                    try:
+                        kv = int(round(float(raw_k)))
+                        if 1500 <= kv <= 12000:
+                            color_temp_kelvin = kv
+                            if not scm:
+                                supports_color_temp = True
+                    except (TypeError, ValueError):
+                        pass
+                elif attrs.get("color_temp") is not None and not isinstance(attrs.get("color_temp"), bool):
+                    try:
+                        mired = float(attrs["color_temp"])
+                        if 50.0 <= mired <= 1000.0:
+                            color_temp_kelvin = max(1500, min(12000, int(round(1000000.0 / mired))))
+                            if not scm:
+                                supports_color_temp = True
+                    except (TypeError, ValueError):
+                        pass
+
+                raw_min_k = attrs.get("min_color_temp_kelvin")
+                raw_max_k = attrs.get("max_color_temp_kelvin")
+                if raw_min_k is not None and not isinstance(raw_min_k, bool):
+                    try:
+                        min_kelvin = max(1500, min(10000, int(round(float(raw_min_k)))))
+                    except (TypeError, ValueError):
+                        pass
+                elif attrs.get("max_mireds") is not None and not isinstance(attrs.get("max_mireds"), bool):
+                    try:
+                        mm = float(attrs["max_mireds"])
+                        if 50.0 <= mm <= 1000.0:
+                            min_kelvin = max(1500, min(10000, int(round(1000000.0 / mm))))
+                    except (TypeError, ValueError):
+                        pass
+                if raw_max_k is not None and not isinstance(raw_max_k, bool):
+                    try:
+                        max_kelvin = max(min_kelvin, min(12000, int(round(float(raw_max_k)))))
+                    except (TypeError, ValueError):
+                        pass
+                elif attrs.get("min_mireds") is not None and not isinstance(attrs.get("min_mireds"), bool):
+                    try:
+                        mn = float(attrs["min_mireds"])
+                        if 50.0 <= mn <= 1000.0:
+                            max_kelvin = max(min_kelvin, min(12000, int(round(1000000.0 / mn))))
+                    except (TypeError, ValueError):
+                        pass
+
+                raw_effs = attrs.get("effect_list")
+                if isinstance(raw_effs, list):
+                    seen_eff: set[str] = set()
+                    for ef in raw_effs:
+                        cleaned_ef = clean_text(ef, 36)
+                        if cleaned_ef and cleaned_ef not in seen_eff:
+                            seen_eff.add(cleaned_ef)
+                            effects.append(cleaned_ef)
+                        if len(effects) >= 24:
+                            break
+                cur_effect = clean_text(attrs.get("effect") or "", 36)
+
                 members = attrs.get("entity_id")
                 if isinstance(members, list) and len(members) > 0:
                     is_group = True
                     member_count = len(members)
+                    for mid in members[:32]:
+                        ms = str(mid or "").strip()
+                        if ENTITY_ID_RE.match(ms):
+                            member_ids.append(ms)
             devices.append({
                 "entityId": eid,
                 "domain": domain,
@@ -627,8 +717,17 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
                 "isOn": is_on,
                 "dimmable": dimmable,
                 "brightnessPct": brightness_pct,
+                "supportsColor": supports_color,
+                "supportsColorTemp": supports_color_temp,
+                "rgbHex": rgb_hex,
+                "colorTempKelvin": color_temp_kelvin,
+                "minKelvin": min_kelvin,
+                "maxKelvin": max_kelvin,
+                "effects": effects,
+                "effect": cur_effect,
                 "isGroup": is_group,
                 "memberCount": member_count,
+                "memberIds": member_ids,
                 "guarded": domain in ("lock", "cover"),
             })
         elif domain == "climate":
@@ -668,10 +767,19 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
                 "active": state_val.lower() == "on",
             })
         elif domain in ("scene", "script"):
+            raw_targets = attrs.get("entity_id")
+            target_ids: list[str] = []
+            if isinstance(raw_targets, list):
+                for tid in raw_targets[:32]:
+                    ts = str(tid or "").strip()
+                    if ENTITY_ID_RE.match(ts):
+                        target_ids.append(ts)
             scenes.append({
                 "entityId": eid,
                 "domain": domain,
                 "name": name,
+                "groupName": clean_text(attrs.get("group_name") or "", 36),
+                "targetEntityIds": target_ids,
             })
 
     dom_ord = {"light": 0, "switch": 1, "input_boolean": 2, "fan": 3, "lock": 4, "cover": 5}
@@ -1242,10 +1350,14 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
         return {"ok": False, "error": "Service not permitted."}
 
     raw_ids = payload.get("entityIds")
+    has_light_attr = any(
+        payload.get(k) is not None
+        for k in ("brightnessPct", "rgbColor", "colorTempKelvin", "effect")
+    )
     entity_target: Any
     if isinstance(raw_ids, list):
-        if not (domain == "light" and service == "turn_on" and payload.get("brightnessPct") is not None):
-            return {"ok": False, "error": "Bulk entityIds is only permitted for light.turn_on brightness updates."}
+        if not (domain == "light" and service == "turn_on" and has_light_attr):
+            return {"ok": False, "error": "Bulk entityIds is only permitted for light.turn_on brightness, color, temperature, or effect updates."}
         valid_ids: list[str] = []
         seen_ids: set[str] = set()
         for item in raw_ids[:MAX_DEVICES]:
@@ -1289,12 +1401,48 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
         }
 
     body: dict[str, Any] = {"entity_id": entity_target}
-    if domain == "light" and service == "turn_on" and payload.get("brightnessPct") is not None:
-        try:
-            bp = max(1, min(100, int(payload["brightnessPct"])))
-            body["brightness_pct"] = bp
-        except (TypeError, ValueError):
-            return {"ok": False, "error": "Invalid brightness percentage."}
+    if domain == "light" and service == "turn_on":
+        if payload.get("rgbColor") is not None and payload.get("colorTempKelvin") is not None:
+            return {"ok": False, "error": "Specify either RGB color or color temperature, not both."}
+        if payload.get("brightnessPct") is not None:
+            raw_bp = payload["brightnessPct"]
+            if isinstance(raw_bp, bool):
+                return {"ok": False, "error": "Invalid brightness percentage."}
+            try:
+                bp = max(1, min(100, int(raw_bp)))
+                body["brightness_pct"] = bp
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Invalid brightness percentage."}
+        if payload.get("rgbColor") is not None:
+            raw_rgb = payload["rgbColor"]
+            if not isinstance(raw_rgb, list) or len(raw_rgb) != 3 or any(isinstance(c, bool) for c in raw_rgb):
+                return {"ok": False, "error": "Invalid RGB color triplet."}
+            try:
+                rgb_vals = [int(c) for c in raw_rgb]
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Invalid RGB color triplet."}
+            if any(c < 0 or c > 255 for c in rgb_vals):
+                return {"ok": False, "error": "RGB channels must be between 0 and 255."}
+            body["rgb_color"] = rgb_vals
+        if payload.get("colorTempKelvin") is not None:
+            raw_k = payload["colorTempKelvin"]
+            if isinstance(raw_k, bool):
+                return {"ok": False, "error": "Invalid color temperature."}
+            try:
+                kv = int(round(float(raw_k)))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "Invalid color temperature."}
+            if not (1500 <= kv <= 12000):
+                return {"ok": False, "error": "Color temperature must be between 1500K and 12000K."}
+            body["color_temp_kelvin"] = kv
+        if payload.get("effect") is not None:
+            raw_eff = payload["effect"]
+            if not isinstance(raw_eff, str):
+                return {"ok": False, "error": "Invalid light effect name."}
+            eff = raw_eff.strip()
+            if not eff or len(eff) > EFFECT_MAX_LEN or any(ord(ch) < 32 or ord(ch) == 127 for ch in eff):
+                return {"ok": False, "error": "Invalid light effect name."}
+            body["effect"] = eff
     if domain == "climate" and service == "set_temperature" and payload.get("temperature") is not None:
         try:
             body["temperature"] = round(float(payload["temperature"]), 1)

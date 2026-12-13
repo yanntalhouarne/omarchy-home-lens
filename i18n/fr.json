@@ -4,17 +4,14 @@
   "tab.devices": "Appareils",
   "tab.climate": "Capteurs",
   "tab.scenes": "Scènes",
-
   "header.subtitle": "%1/%2 lumières · %3 appareils",
   "header.notConfigured": "Connecter Home Assistant",
   "header.offline": "Home Assistant inaccessible",
-
   "tooltip.lightsOn": "%1 sur %2 lumières allumées",
   "tooltip.devices": "%1 appareils · %2 capteurs",
   "tooltip.notConfigured": "Cliquez pour connecter Home Assistant",
   "tooltip.unreachable": "Home Assistant est inaccessible",
   "tooltip.hint": "Clic gauche : favoris · Clic droit : appareils · Clic milieu : ouvrir HA",
-
   "action.refresh": "Actualiser (R)",
   "action.openHa": "Ouvrir Home Assistant",
   "action.setup": "Paramètres de connexion",
@@ -40,10 +37,8 @@
   "action.useInstance": "Utiliser",
   "action.editInstance": "Modifier l'instance",
   "action.removeInstance": "Supprimer l'instance",
-
   "fav.empty": "Étoilez une lumière, un interrupteur, une scène ou un capteur pour l'épingler ici.",
   "fav.setupEmpty": "Connectez Home Assistant pour piloter vos lumières, thermostats, scènes et capteurs.",
-
   "devices.search": "Filtrer lumières, interrupteurs, ventilateurs…",
   "devices.filterAll": "Tous",
   "devices.filterOn": "Actifs",
@@ -59,15 +54,12 @@
   "devices.closed": "Fermé",
   "devices.activeLights": "Lumières actives (%1)",
   "devices.groupBadge": "Groupe",
-
   "climate.thermostatsTitle": "Thermostats",
   "climate.sensorsTitle": "Capteurs en direct",
   "climate.empty": "Aucun thermostat ni capteur détecté pour le moment.",
   "climate.target": "Cible %1",
-
   "scenes.title": "Scènes & scripts",
   "scenes.empty": "Aucune scène ni script Home Assistant trouvé.",
-
   "setup.title": "Connecter Home Assistant",
   "setup.savedInstances": "Instances enregistrées",
   "setup.addInstance": "Ajouter une instance",
@@ -83,7 +75,6 @@
   "setup.guide1": "1. Ouvrez Home Assistant → Profil (bas gauche) → Sécurité.",
   "setup.guide2": "2. Créez un jeton d'accès longue durée, copiez-le puis collez-le ici.",
   "setup.openProfile": "Ouvrir Sécurité",
-
   "toast.connected": "Connecté à Home Assistant",
   "toast.connectedNamed": "Connecté à %1",
   "toast.switched": "Basculé sur %1",
@@ -93,6 +84,15 @@
   "toast.sceneTriggered": "%1 déclenchée",
   "toast.allOff": "%1 lumière(s) éteinte(s)",
   "toast.disconnected": "Déconnecté de Home Assistant",
-
-  "error.requestFailed": "Requête Home Assistant échouée ou expirée"
+  "error.requestFailed": "Requête Home Assistant échouée ou expirée",
+  "action.lightColor": "Couleur & scènes",
+  "lights.whiteTemp": "Blanc",
+  "lights.tempCandle": "Bougie",
+  "lights.tempWarm": "Chaud",
+  "lights.tempNeutral": "Neutre",
+  "lights.tempCool": "Froid",
+  "lights.effects": "Effets",
+  "lights.scenes": "Scènes lumineuses",
+  "lights.allScenes": "Toutes les scènes",
+  "scenes.search": "Filtrer les scènes et scripts…"
 }

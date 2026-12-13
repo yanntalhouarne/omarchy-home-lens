@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.yanntalhouarne.home-lens",
   "name": "HomeLens",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "Yann Talhouarne",
   "license": "MIT",
-  "description": "Native multi-instance Home Assistant cockpit for Omarchy: switch between multiple Home Assistant servers, pinned favorites, lights with inline brightness bars, switches, thermostats, sensors, 1-click scenes, and zero-terminal setup",
+  "description": "Native multi-instance Home Assistant cockpit for Omarchy: switch between multiple Home Assistant servers, pinned favorites, lights with inline brightness, RGB color, white temperature, effects & matching scenes, switches, thermostats, sensors, and zero-terminal setup",
   "homepage": "https://github.com/yanntalhouarne/omarchy-home-lens",
   "repository": "https://github.com/yanntalhouarne/omarchy-home-lens",
   "kinds": [

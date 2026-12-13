@@ -4,17 +4,14 @@
   "tab.devices": "Enheder",
   "tab.climate": "Sensorer",
   "tab.scenes": "Scener",
-
   "header.subtitle": "%1/%2 lys tændt · %3 enheder",
   "header.notConfigured": "Forbind Home Assistant",
   "header.offline": "Home Assistant kan ikke nås",
-
   "tooltip.lightsOn": "%1 af %2 lys tændt",
   "tooltip.devices": "%1 styrbare enheder · %2 sensorer",
   "tooltip.notConfigured": "Klik for at forbinde din Home Assistant-instans",
   "tooltip.unreachable": "Home Assistant kan ikke nås",
   "tooltip.hint": "Venstreklik: favoritter · Højreklik: enheder · Midterklik: åbn HA",
-
   "action.refresh": "Opdater nu (R)",
   "action.openHa": "Åbn Home Assistant",
   "action.setup": "Forbindelsesindstillinger",
@@ -40,10 +37,8 @@
   "action.useInstance": "Brug",
   "action.editInstance": "Rediger instans",
   "action.removeInstance": "Fjern instans",
-
   "fav.empty": "Stjernemarkér lys, kontakter, scener eller sensorer for at fastgøre dem her.",
   "fav.setupEmpty": "Forbind din Home Assistant for at styre lys, kontakter, termostater og scener.",
-
   "devices.search": "Filtrer lys, kontakter, blæsere, låse…",
   "devices.filterAll": "Alle",
   "devices.filterOn": "Aktive",
@@ -59,15 +54,12 @@
   "devices.closed": "Lukket",
   "devices.activeLights": "Aktive lys (%1)",
   "devices.groupBadge": "Gruppe",
-
   "climate.thermostatsTitle": "Termostater",
   "climate.sensorsTitle": "Live sensorer",
   "climate.empty": "Ingen termostater eller sensorer fundet endnu.",
   "climate.target": "Mål %1",
-
   "scenes.title": "Scener & scripts",
   "scenes.empty": "Ingen scener eller scripts fundet.",
-
   "setup.title": "Forbind Home Assistant",
   "setup.savedInstances": "Gemte instanser",
   "setup.addInstance": "Tilføj instans",
@@ -83,7 +75,6 @@
   "setup.guide1": "1. Åbn Home Assistant → Profil (nederst til venstre) → Sikkerhed.",
   "setup.guide2": "2. Rul til Langtidsholdbare adgangstokens → Opret token → kopiér og indsæt her.",
   "setup.openProfile": "Åbn sikkerhedsside",
-
   "toast.connected": "Forbundet til Home Assistant",
   "toast.connectedNamed": "Forbundet til %1",
   "toast.switched": "Skiftede til %1",
@@ -93,6 +84,15 @@
   "toast.sceneTriggered": "Aktiverede %1",
   "toast.allOff": "Slukkede %1 lys",
   "toast.disconnected": "Afbrudt fra Home Assistant",
-
-  "error.requestFailed": "Home Assistant-forespørgsel fejlede eller fik timeout"
+  "error.requestFailed": "Home Assistant-forespørgsel fejlede eller fik timeout",
+  "action.lightColor": "Farve & scener",
+  "lights.whiteTemp": "Hvid",
+  "lights.tempCandle": "Stearin",
+  "lights.tempWarm": "Varm",
+  "lights.tempNeutral": "Neutral",
+  "lights.tempCool": "Kold",
+  "lights.effects": "Effekter",
+  "lights.scenes": "Lysscener",
+  "lights.allScenes": "Alle scener",
+  "scenes.search": "Filtrér scener og scripts…"
 }

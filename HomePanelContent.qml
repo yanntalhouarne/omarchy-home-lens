@@ -49,7 +49,10 @@ Item {
 
   // Local view state
   property string searchQuery: ""
+  property string sceneSearchQuery: ""
   property string domainFilter: "all"
+  property string expandedLightId: ""
+  property bool masterColorOpen: false
   property bool showSetup: false
   property bool showGuide: false
   property bool addingInstance: false
@@ -89,7 +92,10 @@ Item {
   readonly property bool setupVisible: showSetup || !configured || tlsUntrusted
   readonly property var favoriteItems: Model.collectFavorites(devicesList, scenesList, sensorsList, favoritesCsv)
   readonly property var filteredDevices: Model.filterDevices(devicesList, searchQuery, domainFilter)
+  readonly property var filteredScenes: Model.filterScenes(scenesList, sceneSearchQuery)
   readonly property var activeDimmableIds: Model.activeDimmableLightIds(devicesList)
+  readonly property var activeColorIds: Model.activeColorLightIds(devicesList)
+  readonly property var activeColorTempIds: Model.activeColorTempLightIds(devicesList)
   readonly property int avgActiveBrightness: Model.averageActiveBrightness(devicesList)
 
   function _cardRadius() {
@@ -223,9 +229,42 @@ Item {
     haTokenInput.text = ""
   }
 
-  onActiveInstanceIdChanged: { armedKey = ""; armTimer.stop() }
-  onBaseUrlChanged: { armedKey = ""; armTimer.stop() }
-  onActiveTabChanged: { armedKey = ""; armTimer.stop() }
+  function _lightTintColor(dev) {
+    var hex = Model.lightDisplayColorHex(dev)
+    return hex ? hex : popup.accent
+  }
+
+  function _toggleLightTray(entityId) {
+    var id = String(entityId || "")
+    popup.expandedLightId = (popup.expandedLightId === id) ? "" : id
+  }
+
+  function _applyLightTemp(dev, preset) {
+    if (!dev || !preset) return
+    if (dev.supportsColorTemp) {
+      var kv = Model.clampKelvinForLight(dev, preset.kelvin)
+      popup._emitService("light", "turn_on", dev.entityId, dev.name, { colorTempKelvin: kv })
+    } else if (dev.supportsColor) {
+      popup._emitService("light", "turn_on", dev.entityId, dev.name, { rgbColor: preset.rgb })
+    }
+  }
+
+  function _applyMasterTemp(preset) {
+    if (!preset) return
+    var ctIds = popup.activeColorTempIds
+    if (ctIds && ctIds.length > 0) {
+      popup._emitService("light", "turn_on", ctIds[0], strings.t("devices.activeLights").arg(ctIds.length), { colorTempKelvin: preset.kelvin, entityIds: ctIds })
+      return
+    }
+    var cIds = popup.activeColorIds
+    if (cIds && cIds.length > 0) {
+      popup._emitService("light", "turn_on", cIds[0], strings.t("devices.activeLights").arg(cIds.length), { rgbColor: preset.rgb, entityIds: cIds })
+    }
+  }
+
+  onActiveInstanceIdChanged: { armedKey = ""; expandedLightId = ""; masterColorOpen = false; armTimer.stop() }
+  onBaseUrlChanged: { armedKey = ""; expandedLightId = ""; masterColorOpen = false; armTimer.stop() }
+  onActiveTabChanged: { armedKey = ""; expandedLightId = ""; masterColorOpen = false; armTimer.stop() }
 
   onDevicesListChanged: {
     if (armedKey && !Model.isArmedKeyValidForDevices(armedKey, devicesList, activeInstanceId, baseUrl)) {
@@ -240,12 +279,265 @@ Item {
     onTriggered: popup.armedKey = ""
   }
 
+  // Reusable expandable Color, White Temp, Effects & Matching Scenes tray for any light or light group
+  Component {
+    id: lightColorTrayComp
+    Column {
+      id: trayCol
+      readonly property var dev: parent ? parent.targetDev : null
+      readonly property var effectsArr: dev ? Model.toArray(dev.effects) : []
+      readonly property var matchedScenes: dev ? Model.matchingScenesForLight(dev, popup.scenesList) : []
+      readonly property bool canColor: Boolean(dev && dev.supportsColor)
+      readonly property bool canTemp: Boolean(dev && (dev.supportsColorTemp || dev.supportsColor))
+      readonly property string curHex: dev ? String(dev.rgbHex || "").toLowerCase() : ""
+      readonly property int curKelvin: dev ? (Number(dev.colorTempKelvin) || 0) : 0
+      readonly property string curEffect: dev ? String(dev.effect || "") : ""
+      width: parent ? parent.width : 0
+      spacing: Style.space(6)
+
+      Rectangle {
+        width: parent.width
+        height: Style.spacing.hairline
+        color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10)
+      }
+
+      // 1. RGB Color Presets + Clickable Full-Spectrum Hue Bar
+      RowLayout {
+        visible: trayCol.canColor
+        width: parent.width
+        spacing: Style.space(6)
+
+        Row {
+          spacing: Style.space(4)
+          Repeater {
+            model: Model.COLOR_PRESETS
+            delegate: Rectangle {
+              id: cDot
+              required property var modelData
+              readonly property bool selected: trayCol.curHex === String(modelData.hex).toLowerCase()
+              width: Style.space(16)
+              height: Style.space(16)
+              radius: width / 2
+              color: modelData.hex
+              border.width: selected ? 2 : Style.spacing.hairline
+              border.color: selected ? popup.fg : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.30)
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (trayCol.dev) popup._emitService("light", "turn_on", trayCol.dev.entityId, trayCol.dev.name, { rgbColor: cDot.modelData.rgb })
+              }
+            }
+          }
+        }
+
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: Style.space(13)
+          radius: height / 2
+          border.width: Style.spacing.hairline
+          border.color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.28)
+          gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.00; color: "#ff0000" }
+            GradientStop { position: 0.17; color: "#ffff00" }
+            GradientStop { position: 0.33; color: "#00ff00" }
+            GradientStop { position: 0.50; color: "#00ffff" }
+            GradientStop { position: 0.67; color: "#0000ff" }
+            GradientStop { position: 0.83; color: "#ff00ff" }
+            GradientStop { position: 1.00; color: "#ff0000" }
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) {
+              if (!trayCol.dev) return
+              var frac = Math.max(0, Math.min(1, mouse.x / Math.max(1, parent.width)))
+              popup._emitService("light", "turn_on", trayCol.dev.entityId, trayCol.dev.name, { rgbColor: Model.hueFractionToRgb(frac) })
+            }
+          }
+        }
+      }
+
+      // 2. White Temperature Presets (Candle / Warm / Neutral / Cool)
+      RowLayout {
+        visible: trayCol.canTemp
+        width: parent.width
+        spacing: Style.space(5)
+
+        PlainText {
+          text: strings.t("lights.whiteTemp")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Math.max(8, Style.font.caption - 2)
+        }
+
+        Row {
+          Layout.fillWidth: true
+          spacing: Style.space(4)
+          Repeater {
+            model: Model.TEMP_PRESETS
+            delegate: Rectangle {
+              id: tChip
+              required property var modelData
+              readonly property bool selected: trayCol.curKelvin > 0 && Math.abs(trayCol.curKelvin - modelData.kelvin) <= 280
+              radius: Style.space(3)
+              color: selected
+                ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24)
+                : (tChipHov.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05))
+              border.width: Style.spacing.hairline
+              border.color: selected ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.12)
+              implicitWidth: tChipRow.implicitWidth + Style.space(10)
+              implicitHeight: Style.space(19)
+              HoverHandler { id: tChipHov }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: popup._applyLightTemp(trayCol.dev, tChip.modelData)
+              }
+              Row {
+                id: tChipRow
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+                Rectangle { width: Style.space(7); height: Style.space(7); radius: width / 2; color: tChip.modelData.hex; anchors.verticalCenter: parent.verticalCenter }
+                PlainText { text: strings.t(tChip.modelData.labelKey); color: tChip.selected ? popup.fg : popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); font.bold: tChip.selected; anchors.verticalCenter: parent.verticalCenter }
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Built-in Light Effects (Hue / WLED / Wiz / LIFX / Govee effect_list)
+      Column {
+        visible: trayCol.effectsArr.length > 0
+        width: parent.width
+        spacing: Style.space(3)
+
+        PlainText {
+          text: strings.t("lights.effects")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Math.max(8, Style.font.caption - 2)
+        }
+
+        Flow {
+          width: parent.width
+          spacing: Style.space(4)
+          Repeater {
+            model: trayCol.effectsArr.slice(0, 12)
+            delegate: Rectangle {
+              id: efChip
+              required property string modelData
+              readonly property bool selected: trayCol.curEffect.length > 0 && trayCol.curEffect === modelData
+              radius: Style.space(3)
+              color: selected
+                ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24)
+                : (efHov.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05))
+              border.width: Style.spacing.hairline
+              border.color: selected ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.12)
+              implicitWidth: efTxt.implicitWidth + Style.space(10)
+              implicitHeight: Style.space(18)
+              HoverHandler { id: efHov }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (trayCol.dev) popup._emitService("light", "turn_on", trayCol.dev.entityId, trayCol.dev.name + " · " + efChip.modelData, { effect: efChip.modelData })
+              }
+              PlainText {
+                id: efTxt
+                anchors.centerIn: parent
+                text: efChip.modelData
+                color: efChip.selected ? popup.fg : popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(8, Style.font.caption - 2)
+                font.bold: efChip.selected
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Matching Home Assistant Light Scenes + Quick jump to All Scenes
+      Column {
+        visible: trayCol.matchedScenes.length > 0 || Model.toArray(popup.scenesList).length > 0
+        width: parent.width
+        spacing: Style.space(3)
+
+        RowLayout {
+          width: parent.width
+          PlainText {
+            visible: trayCol.matchedScenes.length > 0
+            text: strings.t("lights.scenes")
+            color: popup.muted
+            font.family: Style.font.family
+            font.pixelSize: Math.max(8, Style.font.caption - 2)
+          }
+          Item { Layout.fillWidth: true }
+          Rectangle {
+            visible: Model.toArray(popup.scenesList).length > 0
+            radius: Style.space(3)
+            color: allScHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.18) : "transparent"
+            implicitWidth: allScTxt.implicitWidth + Style.space(8)
+            implicitHeight: Style.space(16)
+            HoverHandler { id: allScHov }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: popup.tabSelected("scenes")
+            }
+            PlainText {
+              id: allScTxt
+              anchors.centerIn: parent
+              text: strings.t("lights.allScenes") + " →"
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Math.max(8, Style.font.caption - 2)
+            }
+          }
+        }
+
+        Flow {
+          visible: trayCol.matchedScenes.length > 0
+          width: parent.width
+          spacing: Style.space(4)
+          Repeater {
+            model: trayCol.matchedScenes
+            delegate: Rectangle {
+              id: msChip
+              required property var modelData
+              radius: Style.space(3)
+              color: msHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22) : Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.10)
+              border.width: Style.spacing.hairline
+              border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.38)
+              implicitWidth: msRow.implicitWidth + Style.space(10)
+              implicitHeight: Style.space(19)
+              HoverHandler { id: msHov }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: popup._emitService("scene", "turn_on", msChip.modelData.entityId, msChip.modelData.name, null)
+              }
+              Row {
+                id: msRow
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+                PlainText { text: "󰁨"; color: popup.accent; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); anchors.verticalCenter: parent.verticalCenter }
+                PlainText { text: msChip.modelData.name; color: popup.fg; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); anchors.verticalCenter: parent.verticalCenter }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   onOpenChanged: {
     if (open) {
       keySink.forceActiveFocus()
       if (!configured && !haUrlInput.text.trim() && baseUrl) haUrlInput.text = baseUrl
     } else {
       armedKey = ""
+      expandedLightId = ""
+      masterColorOpen = false
       armTimer.stop()
     }
   }
@@ -261,7 +553,7 @@ Item {
         event.accepted = true
         return
       }
-      if (searchInput.activeFocus || haNameInput.activeFocus || haUrlInput.activeFocus || haTokenInput.activeFocus) return
+      if (searchInput.activeFocus || sceneSearchInput.activeFocus || haNameInput.activeFocus || haUrlInput.activeFocus || haTokenInput.activeFocus) return
       if (event.key === Qt.Key_R) { popup.refreshRequested(); event.accepted = true }
       else if (event.key === Qt.Key_1) { popup.tabSelected("favorites"); event.accepted = true }
       else if (event.key === Qt.Key_2) { popup.tabSelected("devices"); event.accepted = true }
@@ -1021,29 +1313,35 @@ Item {
                 readonly property bool isScene: modelData.domain === "scene" || modelData.domain === "script"
                 readonly property bool isSensor: modelData.domain === "sensor" || modelData.domain === "binary_sensor"
                 readonly property bool isDev: !isScene && !isSensor
+                readonly property bool isLight: modelData.domain === "light"
                 readonly property bool isOn: Boolean(modelData.isOn)
                 readonly property bool hasDim: isDev && Boolean(modelData.dimmable) && isOn
+                readonly property bool hasExtras: isLight && Model.hasLightExtras(modelData, popup.scenesList)
+                readonly property bool trayOpen: hasExtras && popup.expandedLightId === modelData.entityId
+                readonly property color tintCol: isLight && isOn ? popup._lightTintColor(modelData) : popup.accent
                 readonly property var guardedAct: Model.guardedActionForDevice(modelData, popup.activeInstanceId, popup.baseUrl)
                 readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: favCol.width
-                height: hasDim ? Style.space(52) : Style.space(38)
+                implicitHeight: fCardCol.implicitHeight + Style.space(10)
                 radius: Math.max(2, popup._cardRadius() - 2)
                 color: isOn
                   ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.13)
                   : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.025)
                 border.width: Style.spacing.hairline
-                border.color: isOn
-                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.42)
-                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+                border.color: trayOpen
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.60)
+                  : (isOn ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.42) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08))
 
                 ColumnLayout {
-                  anchors.fill: parent
+                  id: fCardCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
                   anchors.leftMargin: Style.space(9)
                   anchors.rightMargin: Style.space(7)
                   anchors.topMargin: Style.space(5)
-                  anchors.bottomMargin: Style.space(5)
-                  spacing: Style.space(4)
+                  spacing: Style.space(5)
 
                   RowLayout {
                     Layout.fillWidth: true
@@ -1051,7 +1349,7 @@ Item {
 
                     PlainText {
                       text: Model.domainGlyph(fCard.modelData.domain, fCard.modelData.deviceClass || "")
-                      color: fCard.isOn ? popup.accent : popup.muted
+                      color: fCard.isOn ? fCard.tintCol : popup.muted
                       font.family: Style.font.family
                       font.pixelSize: Style.font.bodySmall
                     }
@@ -1093,6 +1391,47 @@ Item {
                       font.family: Style.font.family
                       font.pixelSize: Style.font.caption
                       font.bold: true
+                    }
+
+                    // Light color / scene tray toggle button
+                    Rectangle {
+                      visible: fCard.hasExtras && !popup.readOnlyMode
+                      radius: Style.space(4)
+                      color: fCard.trayOpen
+                        ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24)
+                        : (fColHov.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05))
+                      border.width: Style.spacing.hairline
+                      border.color: fCard.trayOpen ? popup.accent : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.16)
+                      implicitWidth: fColRow.implicitWidth + Style.space(8)
+                      implicitHeight: Style.space(20)
+                      HoverHandler { id: fColHov }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: popup._toggleLightTray(fCard.modelData.entityId)
+                      }
+                      Row {
+                        id: fColRow
+                        anchors.centerIn: parent
+                        spacing: Style.space(4)
+                        Rectangle {
+                          visible: fCard.isOn && Model.lightDisplayColorHex(fCard.modelData).length > 0
+                          width: Style.space(8)
+                          height: Style.space(8)
+                          radius: width / 2
+                          color: fCard.tintCol
+                          border.width: Style.spacing.hairline
+                          border.color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.35)
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                        PlainText {
+                          text: "󰏘"
+                          color: fCard.trayOpen ? popup.accent : popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                      }
                     }
 
                     // Scene Run button
@@ -1152,7 +1491,7 @@ Item {
                         width: parent.width * Math.max(0.04, Math.min(1, (Number(fCard.modelData.brightnessPct) || 0) / 100.0))
                         height: parent.height
                         radius: parent.radius
-                        color: popup.accent
+                        color: fCard.tintCol
                       }
                       MouseArea {
                         anchors.fill: parent
@@ -1186,6 +1525,16 @@ Item {
                         }
                       }
                     }
+                  }
+
+                  // Expandable Color, White Temp, Effects & Matching Scenes tray
+                  Loader {
+                    readonly property var targetDev: fCard.modelData
+                    active: fCard.trayOpen && !popup.readOnlyMode
+                    visible: active
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Style.space(18)
+                    sourceComponent: lightColorTrayComp
                   }
                 }
               }
@@ -1278,84 +1627,214 @@ Item {
         }
       }
 
-      // Master brightness bar for all currently-on dimmable lights
+      // Master brightness & color bar for all currently-on dimmable / color lights
       Rectangle {
         visible: !popup.readOnlyMode && popup.activeDimmableIds.length > 0 && (popup.domainFilter === "all" || popup.domainFilter === "on" || popup.domainFilter === "lights")
+        readonly property bool canMasterColor: popup.activeColorIds.length > 0 || popup.activeColorTempIds.length > 0
         width: parent.width
-        implicitHeight: visible ? Style.space(32) : 0
+        implicitHeight: visible ? (masterLightsCol.implicitHeight + Style.space(12)) : 0
         radius: popup._cardRadius()
         color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.08)
         border.width: Style.spacing.hairline
         border.color: Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.32)
 
-        RowLayout {
-          anchors.fill: parent
+        Column {
+          id: masterLightsCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
           anchors.leftMargin: Style.space(9)
           anchors.rightMargin: Style.space(7)
-          spacing: Style.space(7)
+          anchors.topMargin: Style.space(6)
+          spacing: Style.space(6)
 
-          PlainText { text: "󰌵"; color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-          PlainText {
-            text: strings.t("devices.activeLights").arg(popup.activeDimmableIds.length)
-            color: popup.fg
-            font.family: Style.font.family
-            font.pixelSize: Math.max(9, Style.font.caption - 1)
-            font.bold: true
-          }
+          RowLayout {
+            width: parent.width
+            spacing: Style.space(7)
 
-          Rectangle {
-            id: masterBrightTrack
-            Layout.fillWidth: true
-            implicitHeight: Style.space(6)
-            radius: Style.space(3)
-            color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
-            Rectangle {
-              width: parent.width * Math.max(0.04, Math.min(1, popup.avgActiveBrightness / 100.0))
-              height: parent.height
-              radius: parent.radius
-              color: popup.accent
+            PlainText { text: "󰌵"; color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+            PlainText {
+              text: strings.t("devices.activeLights").arg(popup.activeDimmableIds.length)
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Math.max(9, Style.font.caption - 1)
+              font.bold: true
             }
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: function(mouse) {
-                var ids = popup.activeDimmableIds
-                if (!ids || ids.length === 0) return
-                var pct = Math.max(5, Math.min(100, Math.round((mouse.x / Math.max(1, parent.width)) * 100)))
-                popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { brightnessPct: pct, entityIds: ids })
+
+            Rectangle {
+              id: masterBrightTrack
+              Layout.fillWidth: true
+              implicitHeight: Style.space(6)
+              radius: Style.space(3)
+              color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
+              Rectangle {
+                width: parent.width * Math.max(0.04, Math.min(1, popup.avgActiveBrightness / 100.0))
+                height: parent.height
+                radius: parent.radius
+                color: popup.accent
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function(mouse) {
+                  var ids = popup.activeDimmableIds
+                  if (!ids || ids.length === 0) return
+                  var pct = Math.max(5, Math.min(100, Math.round((mouse.x / Math.max(1, parent.width)) * 100)))
+                  popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { brightnessPct: pct, entityIds: ids })
+                }
               }
             }
+
+            PlainText {
+              text: popup.avgActiveBrightness + "%"
+              color: popup.accent
+              font.family: Style.font.family
+              font.pixelSize: Math.max(8, Style.font.caption - 2)
+              font.bold: true
+            }
+
+            Row {
+              spacing: Style.space(3)
+              Repeater {
+                model: [25, 50, 75, 100]
+                delegate: Rectangle {
+                  id: mbStep
+                  required property int modelData
+                  radius: Style.space(3)
+                  color: Math.abs(popup.avgActiveBrightness - modelData) <= 8
+                    ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.28)
+                    : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06)
+                  implicitWidth: mbTxt.implicitWidth + Style.space(6)
+                  implicitHeight: Style.space(16)
+                  PlainText { id: mbTxt; anchors.centerIn: parent; text: mbStep.modelData + "%"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      var ids = popup.activeDimmableIds
+                      if (!ids || ids.length === 0) return
+                      popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { brightnessPct: mbStep.modelData, entityIds: ids })
+                    }
+                  }
+                }
+              }
+            }
+
+            Button {
+              visible: popup.activeColorIds.length > 0 || popup.activeColorTempIds.length > 0
+              iconText: "󰏘"
+              iconSize: Style.font.caption
+              tooltipText: Model.neutralizeMarkup(strings.t("action.lightColor"), 48)
+              bordered: true
+              horizontalPadding: Style.space(5)
+              verticalPadding: Style.space(1)
+              foreground: popup.masterColorOpen ? popup.accent : popup.muted
+              accent: popup.accent
+              onClicked: popup.masterColorOpen = !popup.masterColorOpen
+            }
           }
 
-          PlainText {
-            text: popup.avgActiveBrightness + "%"
-            color: popup.accent
-            font.family: Style.font.family
-            font.pixelSize: Math.max(8, Style.font.caption - 2)
-            font.bold: true
-          }
+          // Master Color & White Temp Tray for all active lights
+          Column {
+            visible: popup.masterColorOpen && (popup.activeColorIds.length > 0 || popup.activeColorTempIds.length > 0)
+            width: parent.width
+            spacing: Style.space(5)
 
-          Row {
-            spacing: Style.space(3)
-            Repeater {
-              model: [25, 50, 75, 100]
-              delegate: Rectangle {
-                id: mbStep
-                required property int modelData
-                radius: Style.space(3)
-                color: Math.abs(popup.avgActiveBrightness - modelData) <= 8
-                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.28)
-                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.06)
-                implicitWidth: mbTxt.implicitWidth + Style.space(6)
-                implicitHeight: Style.space(16)
-                PlainText { id: mbTxt; anchors.centerIn: parent; text: mbStep.modelData + "%"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+            RowLayout {
+              visible: popup.activeColorIds.length > 0
+              width: parent.width
+              spacing: Style.space(6)
+
+              Row {
+                spacing: Style.space(4)
+                Repeater {
+                  model: Model.COLOR_PRESETS
+                  delegate: Rectangle {
+                    id: mcDot
+                    required property var modelData
+                    width: Style.space(15)
+                    height: Style.space(15)
+                    radius: width / 2
+                    color: modelData.hex
+                    border.width: Style.spacing.hairline
+                    border.color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.30)
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        var ids = popup.activeColorIds
+                        if (!ids || ids.length === 0) return
+                        popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { rgbColor: mcDot.modelData.rgb, entityIds: ids })
+                      }
+                    }
+                  }
+                }
+              }
+
+              Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: Style.space(12)
+                radius: height / 2
+                border.width: Style.spacing.hairline
+                border.color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.28)
+                gradient: Gradient {
+                  orientation: Gradient.Horizontal
+                  GradientStop { position: 0.00; color: "#ff0000" }
+                  GradientStop { position: 0.17; color: "#ffff00" }
+                  GradientStop { position: 0.33; color: "#00ff00" }
+                  GradientStop { position: 0.50; color: "#00ffff" }
+                  GradientStop { position: 0.67; color: "#0000ff" }
+                  GradientStop { position: 0.83; color: "#ff00ff" }
+                  GradientStop { position: 1.00; color: "#ff0000" }
+                }
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: {
-                    var ids = popup.activeDimmableIds
+                  onClicked: function(mouse) {
+                    var ids = popup.activeColorIds
                     if (!ids || ids.length === 0) return
-                    popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { brightnessPct: mbStep.modelData, entityIds: ids })
+                    var frac = Math.max(0, Math.min(1, mouse.x / Math.max(1, parent.width)))
+                    popup._emitService("light", "turn_on", ids[0], strings.t("devices.activeLights").arg(ids.length), { rgbColor: Model.hueFractionToRgb(frac), entityIds: ids })
+                  }
+                }
+              }
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(5)
+              PlainText {
+                text: strings.t("lights.whiteTemp")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(8, Style.font.caption - 2)
+              }
+              Row {
+                spacing: Style.space(4)
+                Repeater {
+                  model: Model.TEMP_PRESETS
+                  delegate: Rectangle {
+                    id: mtChip
+                    required property var modelData
+                    radius: Style.space(3)
+                    color: mtHov.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.12) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05)
+                    border.width: Style.spacing.hairline
+                    border.color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
+                    implicitWidth: mtRow.implicitWidth + Style.space(10)
+                    implicitHeight: Style.space(18)
+                    HoverHandler { id: mtHov }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: popup._applyMasterTemp(mtChip.modelData)
+                    }
+                    Row {
+                      id: mtRow
+                      anchors.centerIn: parent
+                      spacing: Style.space(4)
+                      Rectangle { width: Style.space(7); height: Style.space(7); radius: width / 2; color: mtChip.modelData.hex; anchors.verticalCenter: parent.verticalCenter }
+                      PlainText { text: strings.t(mtChip.modelData.labelKey); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); anchors.verticalCenter: parent.verticalCenter }
+                    }
                   }
                 }
               }
@@ -1402,28 +1881,34 @@ Item {
                 id: dRow
                 required property var modelData
                 readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
-                readonly property bool hasDim: modelData.domain === "light" && Boolean(modelData.dimmable) && Boolean(modelData.isOn)
+                readonly property bool isLight: modelData.domain === "light"
+                readonly property bool hasDim: isLight && Boolean(modelData.dimmable) && Boolean(modelData.isOn)
+                readonly property bool hasExtras: isLight && Model.hasLightExtras(modelData, popup.scenesList)
+                readonly property bool trayOpen: hasExtras && popup.expandedLightId === modelData.entityId
+                readonly property color tintCol: isLight && modelData.isOn ? popup._lightTintColor(modelData) : popup.accent
                 readonly property var guardedAct: Model.guardedActionForDevice(modelData, popup.activeInstanceId, popup.baseUrl)
                 readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: devCol.width
-                height: hasDim && !popup.readOnlyMode ? Style.space(52) : Style.space(36)
+                implicitHeight: dRowCol.implicitHeight + Style.space(10)
                 radius: Math.max(2, popup._cardRadius() - 2)
                 color: modelData.isOn
                   ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.11)
                   : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.025)
                 border.width: Style.spacing.hairline
-                border.color: modelData.isOn
-                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35)
-                  : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.07)
+                border.color: trayOpen
+                  ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.60)
+                  : (modelData.isOn ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.35) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.07))
 
                 ColumnLayout {
-                  anchors.fill: parent
+                  id: dRowCol
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
                   anchors.leftMargin: Style.space(9)
                   anchors.rightMargin: Style.space(7)
                   anchors.topMargin: Style.space(5)
-                  anchors.bottomMargin: Style.space(5)
-                  spacing: Style.space(4)
+                  spacing: Style.space(5)
 
                   RowLayout {
                     Layout.fillWidth: true
@@ -1431,7 +1916,7 @@ Item {
 
                     PlainText {
                       text: Model.domainGlyph(dRow.modelData.domain, "")
-                      color: dRow.modelData.isOn ? popup.accent : popup.muted
+                      color: dRow.modelData.isOn ? dRow.tintCol : popup.muted
                       font.family: Style.font.family
                       font.pixelSize: Style.font.bodySmall
                     }
@@ -1462,6 +1947,47 @@ Item {
                         font.family: Style.font.family
                         font.pixelSize: Math.max(8, Style.font.caption - 2)
                         font.bold: true
+                      }
+                    }
+
+                    // Light color / scene tray toggle button
+                    Rectangle {
+                      visible: dRow.hasExtras && !popup.readOnlyMode
+                      radius: Style.space(4)
+                      color: dRow.trayOpen
+                        ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.24)
+                        : (dColHov.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.10) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05))
+                      border.width: Style.spacing.hairline
+                      border.color: dRow.trayOpen ? popup.accent : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.16)
+                      implicitWidth: dColRow.implicitWidth + Style.space(8)
+                      implicitHeight: Style.space(20)
+                      HoverHandler { id: dColHov }
+                      MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: popup._toggleLightTray(dRow.modelData.entityId)
+                      }
+                      Row {
+                        id: dColRow
+                        anchors.centerIn: parent
+                        spacing: Style.space(4)
+                        Rectangle {
+                          visible: dRow.modelData.isOn && Model.lightDisplayColorHex(dRow.modelData).length > 0
+                          width: Style.space(8)
+                          height: Style.space(8)
+                          radius: width / 2
+                          color: dRow.tintCol
+                          border.width: Style.spacing.hairline
+                          border.color: Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.35)
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
+                        PlainText {
+                          text: "󰏘"
+                          color: dRow.trayOpen ? popup.accent : popup.muted
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                          anchors.verticalCenter: parent.verticalCenter
+                        }
                       }
                     }
 
@@ -1504,7 +2030,7 @@ Item {
                         width: parent.width * Math.max(0.04, Math.min(1, (Number(dRow.modelData.brightnessPct) || 0) / 100.0))
                         height: parent.height
                         radius: parent.radius
-                        color: popup.accent
+                        color: dRow.tintCol
                       }
                       MouseArea {
                         anchors.fill: parent
@@ -1538,6 +2064,16 @@ Item {
                         }
                       }
                     }
+                  }
+
+                  // Expandable Color, White Temp, Effects & Matching Scenes tray
+                  Loader {
+                    readonly property var targetDev: dRow.modelData
+                    active: dRow.trayOpen && !popup.readOnlyMode
+                    visible: active
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Style.space(18)
+                    sourceComponent: lightColorTrayComp
                   }
                 }
               }
@@ -1692,6 +2228,34 @@ Item {
       spacing: Style.space(6)
 
       Rectangle {
+        visible: Model.toArray(popup.scenesList).length > 0
+        width: parent.width
+        implicitHeight: Style.space(28)
+        radius: popup._cardRadius()
+        color: popup.inputBg
+        border.width: Style.spacing.hairline
+        border.color: sceneSearchInput.activeFocus ? popup.accent : popup.cardBorder
+
+        RowLayout {
+          anchors.fill: parent
+          anchors.leftMargin: Style.space(8)
+          anchors.rightMargin: Style.space(6)
+          spacing: Style.space(6)
+          PlainText { text: "󰍉"; color: popup.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          TextInput {
+            id: sceneSearchInput
+            Layout.fillWidth: true
+            color: popup.fg
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            clip: true
+            onTextChanged: popup.sceneSearchQuery = text
+            PlainText { visible: sceneSearchInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("scenes.search"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+          }
+        }
+      }
+
+      Rectangle {
         width: parent.width
         implicitHeight: Math.min(Style.space(310), Math.max(Style.space(100), scGrid.implicitHeight + Style.space(16)))
         radius: popup._cardRadius()
@@ -1701,7 +2265,7 @@ Item {
         clip: true
 
         PlainText {
-          visible: Model.toArray(popup.scenesList).length === 0
+          visible: popup.filteredScenes.length === 0
           anchors.centerIn: parent
           text: strings.t("scenes.empty")
           color: popup.muted
@@ -1709,61 +2273,73 @@ Item {
           font.pixelSize: Style.font.bodySmall
         }
 
-        GridLayout {
-          id: scGrid
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
+        Flickable {
+          anchors.fill: parent
           anchors.margins: Style.space(8)
-          columns: 2
-          columnSpacing: Style.space(6)
-          rowSpacing: Style.space(6)
+          contentWidth: width
+          contentHeight: scGrid.implicitHeight
+          clip: true
+          interactive: contentHeight > height
+          boundsBehavior: Flickable.StopAtBounds
 
-          Repeater {
-            model: Model.toArray(popup.scenesList).slice(0, 16)
-            delegate: Rectangle {
-              id: scTile
-              required property var modelData
-              readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
-              Layout.fillWidth: true
-              Layout.preferredWidth: 1
-              implicitHeight: Style.space(38)
-              radius: Math.max(2, popup._cardRadius() - 2)
-              color: scHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
-              border.width: Style.spacing.hairline
-              border.color: scHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.48) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
+          GridLayout {
+            id: scGrid
+            width: parent.width
+            columns: 2
+            columnSpacing: Style.space(6)
+            rowSpacing: Style.space(6)
 
-              HoverHandler { id: scHov }
+            Repeater {
+              model: popup.filteredScenes.slice(0, 60)
+              delegate: Rectangle {
+                id: scTile
+                required property var modelData
+                readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: Boolean(modelData.groupName) ? Style.space(42) : Style.space(38)
+                radius: Math.max(2, popup._cardRadius() - 2)
+                color: scHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.16) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
+                border.width: Style.spacing.hairline
+                border.color: scHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.48) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08)
 
-              RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: Style.space(8)
-                anchors.rightMargin: Style.space(6)
-                spacing: Style.space(6)
+                HoverHandler { id: scHov }
 
-                PlainText { text: Model.domainGlyph(scTile.modelData.domain, ""); color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
-                PlainText { text: scTile.modelData.name; color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+                RowLayout {
+                  anchors.fill: parent
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(6)
+                  spacing: Style.space(6)
 
-                Button {
-                  iconText: scTile.isFav ? "󰓎" : "󰓒"
-                  iconSize: Style.font.caption
-                  tooltipText: Model.neutralizeMarkup(scTile.isFav ? strings.t("action.unpin") : strings.t("action.pin"), 40)
-                  horizontalPadding: Style.space(3)
-                  verticalPadding: Style.space(2)
-                  foreground: scTile.isFav ? popup.warnCol : popup.muted
-                  onClicked: popup.toggleFavoriteRequested(scTile.modelData.entityId)
-                }
+                  PlainText { text: Model.domainGlyph(scTile.modelData.domain, ""); color: popup.accent; font.family: Style.font.family; font.pixelSize: Style.font.caption }
+                  Column {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    PlainText { width: parent.width; text: scTile.modelData.name; color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.caption; font.bold: true; elide: Text.ElideRight }
+                    PlainText { visible: Boolean(scTile.modelData.groupName); width: parent.width; text: scTile.modelData.groupName || ""; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); elide: Text.ElideRight }
+                  }
 
-                Button {
-                  visible: !popup.readOnlyMode
-                  text: strings.t("action.runScene")
-                  fontSize: Math.max(9, Style.font.caption - 1)
-                  bordered: true
-                  horizontalPadding: Style.space(7)
-                  verticalPadding: Style.space(2)
-                  foreground: popup.fg
-                  accent: popup.accent
-                  onClicked: popup._emitService(scTile.modelData.domain, "turn_on", scTile.modelData.entityId, scTile.modelData.name, null)
+                  Button {
+                    iconText: scTile.isFav ? "󰓎" : "󰓒"
+                    iconSize: Style.font.caption
+                    tooltipText: Model.neutralizeMarkup(scTile.isFav ? strings.t("action.unpin") : strings.t("action.pin"), 40)
+                    horizontalPadding: Style.space(3)
+                    verticalPadding: Style.space(2)
+                    foreground: scTile.isFav ? popup.warnCol : popup.muted
+                    onClicked: popup.toggleFavoriteRequested(scTile.modelData.entityId)
+                  }
+
+                  Button {
+                    visible: !popup.readOnlyMode
+                    text: strings.t("action.runScene")
+                    fontSize: Math.max(9, Style.font.caption - 1)
+                    bordered: true
+                    horizontalPadding: Style.space(7)
+                    verticalPadding: Style.space(2)
+                    foreground: popup.fg
+                    accent: popup.accent
+                    onClicked: popup._emitService(scTile.modelData.domain, "turn_on", scTile.modelData.entityId, scTile.modelData.name, null)
+                  }
                 }
               }
             }

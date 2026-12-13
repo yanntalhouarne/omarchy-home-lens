@@ -4,17 +4,14 @@
   "tab.devices": "Dispositivos",
   "tab.climate": "Sensores",
   "tab.scenes": "Cenas",
-
   "header.subtitle": "%1/%2 luzes ligadas · %3 dispositivos",
   "header.notConfigured": "Conectar Home Assistant",
   "header.offline": "Home Assistant inacessível",
-
   "tooltip.lightsOn": "%1 de %2 luzes ligadas",
   "tooltip.devices": "%1 dispositivos · %2 sensores",
   "tooltip.notConfigured": "Clique para conectar ao Home Assistant",
   "tooltip.unreachable": "Home Assistant não está respondendo",
   "tooltip.hint": "Clique esq.: favoritos · Clique dir.: dispositivos · Clique meio: abrir HA",
-
   "action.refresh": "Atualizar agora (R)",
   "action.openHa": "Abrir Home Assistant",
   "action.setup": "Configurações de conexão",
@@ -40,10 +37,8 @@
   "action.useInstance": "Usar",
   "action.editInstance": "Editar instância",
   "action.removeInstance": "Remover instância",
-
   "fav.empty": "Favorite qualquer luz, interruptor, cena ou sensor para fixá-lo aqui.",
   "fav.setupEmpty": "Conecte seu Home Assistant para controlar luzes, termostatos, cenas e sensores.",
-
   "devices.search": "Filtrar luzes, interruptores, ventiladores…",
   "devices.filterAll": "Todos",
   "devices.filterOn": "Ativos",
@@ -59,15 +54,12 @@
   "devices.closed": "Fechado",
   "devices.activeLights": "Luzes ativas (%1)",
   "devices.groupBadge": "Grupo",
-
   "climate.thermostatsTitle": "Termostatos",
   "climate.sensorsTitle": "Sensores ao vivo",
   "climate.empty": "Nenhum termostato ou sensor detectado ainda.",
   "climate.target": "Meta %1",
-
   "scenes.title": "Cenas e scripts",
   "scenes.empty": "Nenhuma cena ou script encontrado.",
-
   "setup.title": "Conectar Home Assistant",
   "setup.savedInstances": "Instâncias salvas",
   "setup.addInstance": "Adicionar instância",
@@ -83,7 +75,6 @@
   "setup.guide1": "1. Abra o Home Assistant → Perfil (canto inferior esquerdo) → Segurança.",
   "setup.guide2": "2. Crie um token de acesso de longa duração, copie e cole aqui.",
   "setup.openProfile": "Abrir Segurança",
-
   "toast.connected": "Conectado ao Home Assistant",
   "toast.connectedNamed": "Conectado a %1",
   "toast.switched": "Alternado para %1",
@@ -93,6 +84,15 @@
   "toast.sceneTriggered": "Ativada %1",
   "toast.allOff": "Desligadas %1 luz(es)",
   "toast.disconnected": "Desconectado do Home Assistant",
-
-  "error.requestFailed": "Solicitação ao Home Assistant falhou ou expirou"
+  "error.requestFailed": "Solicitação ao Home Assistant falhou ou expirou",
+  "action.lightColor": "Cor e cenas",
+  "lights.whiteTemp": "Branco",
+  "lights.tempCandle": "Vela",
+  "lights.tempWarm": "Quente",
+  "lights.tempNeutral": "Neutro",
+  "lights.tempCool": "Frio",
+  "lights.effects": "Efeitos",
+  "lights.scenes": "Cenas de luz",
+  "lights.allScenes": "Todas as cenas",
+  "scenes.search": "Filtrar cenas e scripts…"
 }

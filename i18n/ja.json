@@ -4,17 +4,14 @@
   "tab.devices": "デバイス",
   "tab.climate": "センサー",
   "tab.scenes": "シーン",
-
   "header.subtitle": "%1/%2 照明オン · %3 デバイス",
   "header.notConfigured": "Home Assistant を接続",
   "header.offline": "Home Assistant に到達不可",
-
   "tooltip.lightsOn": "%2 件中 %1 件の照明がオン",
   "tooltip.devices": "%1 デバイス · %2 センサー",
   "tooltip.notConfigured": "クリックして Home Assistant を接続",
   "tooltip.unreachable": "Home Assistant に接続できません",
   "tooltip.hint": "左クリック: お気に入り · 右クリック: デバイス · 中クリック: HA を開く",
-
   "action.refresh": "今すぐ更新 (R)",
   "action.openHa": "Home Assistant を開く",
   "action.setup": "接続設定",
@@ -40,10 +37,8 @@
   "action.useInstance": "切替",
   "action.editInstance": "インスタンスを編集",
   "action.removeInstance": "インスタンスを削除",
-
   "fav.empty": "照明・スイッチ・シーン・センサーに星を付けるとここに固定されます。",
   "fav.setupEmpty": "Home Assistant を接続して照明・空調・シーン・センサーを操作します。",
-
   "devices.search": "照明、スイッチ、ファン、ロックを検索…",
   "devices.filterAll": "すべて",
   "devices.filterOn": "稼働中",
@@ -59,15 +54,12 @@
   "devices.closed": "閉",
   "devices.activeLights": "点灯中の照明 (%1)",
   "devices.groupBadge": "グループ",
-
   "climate.thermostatsTitle": "サーモスタット",
   "climate.sensorsTitle": "ライブセンサー",
   "climate.empty": "サーモスタットやセンサーはまだ検出されていません。",
   "climate.target": "設定 %1",
-
   "scenes.title": "シーン & スクリプト",
   "scenes.empty": "シーンやスクリプトが見つかりません。",
-
   "setup.title": "Home Assistant を接続",
   "setup.savedInstances": "保存済みインスタンス",
   "setup.addInstance": "インスタンスを追加",
@@ -83,7 +75,6 @@
   "setup.guide1": "1. Home Assistant → プロフィール (左下) → セキュリティを開きます。",
   "setup.guide2": "2. 長期アクセストークンを作成し、コピーしてここに貼り付けます。",
   "setup.openProfile": "セキュリティを開く",
-
   "toast.connected": "Home Assistant に接続しました",
   "toast.connectedNamed": "%1 に接続しました",
   "toast.switched": "%1 に切り替えました",
@@ -93,6 +84,15 @@
   "toast.sceneTriggered": "%1 を実行しました",
   "toast.allOff": "%1 件の照明をオフにしました",
   "toast.disconnected": "Home Assistant から切断しました",
-
-  "error.requestFailed": "Home Assistant へのリクエストが失敗またはタイムアウトしました"
+  "error.requestFailed": "Home Assistant へのリクエストが失敗またはタイムアウトしました",
+  "action.lightColor": "カラーとシーン",
+  "lights.whiteTemp": "白色",
+  "lights.tempCandle": "ろうそく",
+  "lights.tempWarm": "電球色",
+  "lights.tempNeutral": "昼白色",
+  "lights.tempCool": "昼光色",
+  "lights.effects": "エフェクト",
+  "lights.scenes": "ライトシーン",
+  "lights.allScenes": "すべてのシーン",
+  "scenes.search": "シーンやスクリプトを検索…"
 }
