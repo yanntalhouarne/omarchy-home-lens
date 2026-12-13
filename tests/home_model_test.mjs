@@ -57,7 +57,38 @@ test("URL sanitization, favorites CSV, filtering, and neutralized tooltips work 
   assert.equal(M.clampKelvinForLight({ minKelvin: 2200, maxKelvin: 5000 }, 2000), 2200)
   const lrScenes = M.matchingScenesForLight(demo.devices[0], demo.scenes)
   assert.ok(lrScenes.some((s) => s.entityId === "scene.movie_night"))
-  assert.ok(lrScenes.some((s) => s.entityId === "scene.focus_work")) // matched via group member light.office_desk
+  assert.ok(lrScenes.some((s) => s.entityId === "scene.focus_work")) // strictly contained member light.office_desk
+  // Multi-device scene touching unrelated light.bedroom_lamp MUST NOT appear in Living Room tray
+  assert.equal(lrScenes.some((s) => s.entityId === "scene.goodnight"), false)
+  // Name-only groupName match with no/other declared targets MUST NOT match
+  assert.equal(
+    M.matchingScenesForLight(demo.devices[0], [
+      { entityId: "scene.fake_name", domain: "scene", name: "Fake", groupName: "Living Room", targetEntityIds: [], targetCount: 0, targetsTruncated: false },
+      { entityId: "scene.other_target", domain: "scene", name: "Other", groupName: "Living Room", targetEntityIds: ["light.bedroom_lamp"], targetCount: 1, targetsTruncated: false },
+      { entityId: "scene.trunc", domain: "scene", name: "Trunc", groupName: "Living Room", targetEntityIds: ["light.living_room"], targetCount: 40, targetsTruncated: true }
+    ]).length,
+    0
+  )
+
+  // Mixed light group effect routing targets only members supporting that exact effect
+  const mixedDevices = [
+    { entityId: "light.all_lights", domain: "light", isGroup: true, memberCount: 2, memberIds: ["light.strip", "light.lamp"], effects: ["sunset", "movie"] },
+    { entityId: "light.strip", domain: "light", isGroup: false, memberIds: [], effects: ["sunset", "movie"] },
+    { entityId: "light.lamp", domain: "light", isGroup: false, memberIds: [], effects: [] }
+  ]
+  assert.equal(M.effectSupportingMemberCount(mixedDevices[0], mixedDevices), 1)
+  assert.deepEqual(Array.from(M.effectTargetIdsForLight(mixedDevices[0], mixedDevices, "sunset")), ["light.strip"])
+  assert.deepEqual(Array.from(M.effectTargetIdsForLight(mixedDevices[0], mixedDevices, "unknown_ef")), [])
+
+  // Built-in lighting mood payloads respect capability & mutual exclusivity
+  const movieRgb = M.buildMoodPayload({ supportsColor: true, supportsColorTemp: true, minKelvin: 2000, maxKelvin: 6500 }, M.MOOD_PRESETS[1])
+  assert.equal(movieRgb.brightnessPct, 22)
+  assert.ok(Array.from(movieRgb.rgbColor).length === 3)
+  assert.equal(movieRgb.colorTempKelvin, undefined)
+  const movieCt = M.buildMoodPayload({ supportsColor: false, supportsColorTemp: true, minKelvin: 2200, maxKelvin: 6500 }, M.MOOD_PRESETS[1])
+  assert.equal(movieCt.colorTempKelvin, 2200)
+  assert.equal(movieCt.rgbColor, undefined)
+
   assert.equal(M.hasLightExtras(demo.devices[0], demo.scenes), true)
   assert.equal(M.hasLightExtras(demo.devices[3], demo.scenes), false)
   assert.equal(M.filterScenes(demo.scenes, "living room").length, 2)

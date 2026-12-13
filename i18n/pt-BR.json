@@ -94,5 +94,13 @@
   "lights.effects": "Efeitos",
   "lights.scenes": "Cenas de luz",
   "lights.allScenes": "Todas as cenas",
-  "scenes.search": "Filtrar cenas e scripts…"
+  "scenes.search": "Filtrar cenas e scripts…",
+  "lights.moods": "Climas",
+  "lights.moodRelax": "Relaxar",
+  "lights.moodMovie": "Cinema",
+  "lights.moodFocus": "Foco",
+  "lights.moodSunset": "Pôr do sol",
+  "lights.moodCandle": "Vela",
+  "lights.moodEnergize": "Energia",
+  "lights.effectsPartial": "Efeitos (%1/%2 luzes)"
 }

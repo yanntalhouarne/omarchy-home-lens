@@ -81,7 +81,7 @@ class HomeHelperTest(unittest.TestCase):
             },
             {
                 "entity_id": "scene.movie_night",
-                "state": "scening",
+                "state": "unknown",
                 "attributes": {
                     "friendly_name": "Movie Night",
                     "group_name": "Living Room",
@@ -121,6 +121,8 @@ class HomeHelperTest(unittest.TestCase):
         self.assertEqual(len(parsed["scenes"]), 1)
         self.assertEqual(parsed["scenes"][0]["groupName"], "Living Room")
         self.assertEqual(parsed["scenes"][0]["targetEntityIds"], ["light.living_group"])
+        self.assertEqual(parsed["scenes"][0]["targetCount"], 1)
+        self.assertFalse(parsed["scenes"][0]["targetsTruncated"])
         self.assertEqual(parsed["summary"]["lightsOn"], 2)
         self.assertEqual(parsed["summary"]["lightsTotal"], 2)
 

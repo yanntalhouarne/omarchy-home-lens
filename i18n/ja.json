@@ -94,5 +94,13 @@
   "lights.effects": "エフェクト",
   "lights.scenes": "ライトシーン",
   "lights.allScenes": "すべてのシーン",
-  "scenes.search": "シーンやスクリプトを検索…"
+  "scenes.search": "シーンやスクリプトを検索…",
+  "lights.moods": "ムード",
+  "lights.moodRelax": "リラックス",
+  "lights.moodMovie": "映画",
+  "lights.moodFocus": "集中",
+  "lights.moodSunset": "サンセット",
+  "lights.moodCandle": "キャンドル",
+  "lights.moodEnergize": "エナジー",
+  "lights.effectsPartial": "エフェクト (%1/%2 灯)"
 }

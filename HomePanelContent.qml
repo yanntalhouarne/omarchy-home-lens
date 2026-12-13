@@ -262,6 +262,52 @@ Item {
     }
   }
 
+  function _applyLightMood(dev, mood) {
+    if (!dev || !mood) return
+    var payload = Model.buildMoodPayload(dev, mood)
+    if (!payload) return
+    popup._emitService("light", "turn_on", dev.entityId, dev.name + " · " + strings.t(mood.labelKey), payload)
+  }
+
+  function _applyMasterMood(mood) {
+    if (!mood) return
+    var bp = Math.max(1, Math.min(100, Math.round(Number(mood.brightnessPct) || 60)))
+    var cIds = popup.activeColorIds
+    var ctIds = popup.activeColorTempIds
+    var dIds = popup.activeDimmableIds
+    var lbl = strings.t(mood.labelKey)
+    if (mood.preferRgb && cIds && cIds.length > 0) {
+      popup._emitService("light", "turn_on", cIds[0], strings.t("devices.activeLights").arg(cIds.length) + " · " + lbl, { brightnessPct: bp, rgbColor: mood.rgb, entityIds: cIds })
+    } else if (ctIds && ctIds.length > 0) {
+      popup._emitService("light", "turn_on", ctIds[0], strings.t("devices.activeLights").arg(ctIds.length) + " · " + lbl, { brightnessPct: bp, colorTempKelvin: mood.kelvin, entityIds: ctIds })
+    } else if (cIds && cIds.length > 0) {
+      popup._emitService("light", "turn_on", cIds[0], strings.t("devices.activeLights").arg(cIds.length) + " · " + lbl, { brightnessPct: bp, rgbColor: mood.rgb, entityIds: cIds })
+    } else if (dIds && dIds.length > 0) {
+      popup._emitService("light", "turn_on", dIds[0], strings.t("devices.activeLights").arg(dIds.length) + " · " + lbl, { brightnessPct: bp, entityIds: dIds })
+    }
+  }
+
+  function _applyLightEffect(dev, effectName) {
+    if (!dev || !effectName) return
+    var targets = Model.effectTargetIdsForLight(dev, popup.devicesList, effectName)
+    if (!targets || targets.length === 0) return
+    if (targets.length === 1) {
+      var targetName = dev.name
+      if (targets[0] !== dev.entityId) {
+        var ds = Model.toArray(popup.devicesList)
+        for (var i = 0; i < ds.length; i++) {
+          if (ds[i] && ds[i].entityId === targets[0] && ds[i].name) {
+            targetName = ds[i].name
+            break
+          }
+        }
+      }
+      popup._emitService("light", "turn_on", targets[0], targetName + " · " + effectName, { effect: effectName })
+    } else {
+      popup._emitService("light", "turn_on", targets[0], dev.name + " · " + effectName, { effect: effectName, entityIds: targets })
+    }
+  }
+
   onActiveInstanceIdChanged: { armedKey = ""; expandedLightId = ""; masterColorOpen = false; armTimer.stop() }
   onBaseUrlChanged: { armedKey = ""; expandedLightId = ""; masterColorOpen = false; armTimer.stop() }
   onActiveTabChanged: { armedKey = ""; expandedLightId = ""; masterColorOpen = false; armTimer.stop() }
@@ -286,6 +332,8 @@ Item {
       id: trayCol
       readonly property var dev: parent ? parent.targetDev : null
       readonly property var effectsArr: dev ? Model.toArray(dev.effects) : []
+      readonly property int effectMembers: dev ? Model.effectSupportingMemberCount(dev, popup.devicesList) : 0
+      readonly property bool partialGroupEffects: Boolean(dev && dev.isGroup && effectMembers > 0 && Number(dev.memberCount) > effectMembers)
       readonly property var matchedScenes: dev ? Model.matchingScenesForLight(dev, popup.scenesList) : []
       readonly property bool canColor: Boolean(dev && dev.supportsColor)
       readonly property bool canTemp: Boolean(dev && (dev.supportsColorTemp || dev.supportsColor))
@@ -406,14 +454,61 @@ Item {
         }
       }
 
-      // 3. Built-in Light Effects (Hue / WLED / Wiz / LIFX / Govee effect_list)
+      // 2b. Built-in 1-click Lighting Moods (sets color/temp + brightness for any color/tunable light or group)
+      RowLayout {
+        visible: trayCol.canTemp || trayCol.canColor
+        width: parent.width
+        spacing: Style.space(5)
+
+        PlainText {
+          text: strings.t("lights.moods")
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Math.max(8, Style.font.caption - 2)
+        }
+
+        Flow {
+          Layout.fillWidth: true
+          spacing: Style.space(4)
+          Repeater {
+            model: Model.MOOD_PRESETS
+            delegate: Rectangle {
+              id: mChip
+              required property var modelData
+              radius: Style.space(3)
+              color: mHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.20) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05)
+              border.width: Style.spacing.hairline
+              border.color: mHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.50) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.12)
+              implicitWidth: mChipRow.implicitWidth + Style.space(10)
+              implicitHeight: Style.space(19)
+              HoverHandler { id: mHov }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: popup._applyLightMood(trayCol.dev, mChip.modelData)
+              }
+              Row {
+                id: mChipRow
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+                Rectangle { width: Style.space(7); height: Style.space(7); radius: width / 2; color: mChip.modelData.hex; anchors.verticalCenter: parent.verticalCenter }
+                PlainText { text: strings.t(mChip.modelData.labelKey); color: mHov.hovered ? popup.fg : popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); anchors.verticalCenter: parent.verticalCenter }
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Built-in Light Effects (Hue / WLED / Wiz / LIFX / Govee effect_list; smart-routed on mixed groups)
       Column {
         visible: trayCol.effectsArr.length > 0
         width: parent.width
         spacing: Style.space(3)
 
         PlainText {
-          text: strings.t("lights.effects")
+          text: trayCol.partialGroupEffects
+            ? strings.t("lights.effectsPartial").arg(trayCol.effectMembers).arg(Number(trayCol.dev.memberCount) || 0)
+            : strings.t("lights.effects")
           color: popup.muted
           font.family: Style.font.family
           font.pixelSize: Math.max(8, Style.font.caption - 2)
@@ -440,7 +535,7 @@ Item {
               MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: if (trayCol.dev) popup._emitService("light", "turn_on", trayCol.dev.entityId, trayCol.dev.name + " · " + efChip.modelData, { effect: efChip.modelData })
+                onClicked: popup._applyLightEffect(trayCol.dev, efChip.modelData)
               }
               PlainText {
                 id: efTxt
@@ -1834,6 +1929,47 @@ Item {
                       spacing: Style.space(4)
                       Rectangle { width: Style.space(7); height: Style.space(7); radius: width / 2; color: mtChip.modelData.hex; anchors.verticalCenter: parent.verticalCenter }
                       PlainText { text: strings.t(mtChip.modelData.labelKey); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); anchors.verticalCenter: parent.verticalCenter }
+                    }
+                  }
+                }
+              }
+            }
+
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(5)
+              PlainText {
+                text: strings.t("lights.moods")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(8, Style.font.caption - 2)
+              }
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(4)
+                Repeater {
+                  model: Model.MOOD_PRESETS
+                  delegate: Rectangle {
+                    id: mmChip
+                    required property var modelData
+                    radius: Style.space(3)
+                    color: mmHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.20) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.05)
+                    border.width: Style.spacing.hairline
+                    border.color: mmHov.hovered ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.50) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.14)
+                    implicitWidth: mmRow.implicitWidth + Style.space(10)
+                    implicitHeight: Style.space(18)
+                    HoverHandler { id: mmHov }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: popup._applyMasterMood(mmChip.modelData)
+                    }
+                    Row {
+                      id: mmRow
+                      anchors.centerIn: parent
+                      spacing: Style.space(4)
+                      Rectangle { width: Style.space(7); height: Style.space(7); radius: width / 2; color: mmChip.modelData.hex; anchors.verticalCenter: parent.verticalCenter }
+                      PlainText { text: strings.t(mmChip.modelData.labelKey); color: mmHov.hovered ? popup.fg : popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2); anchors.verticalCenter: parent.verticalCenter }
                     }
                   }
                 }

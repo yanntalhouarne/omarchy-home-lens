@@ -591,7 +591,11 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
             continue
         domain = eid.split(".", 1)[0]
         state_val = clean_text(st.get("state") or "", 40)
-        if state_val.lower() in ("unavailable", "unknown", ""):
+        low_state = state_val.lower()
+        if low_state in ("unavailable", ""):
+            continue
+        # Home Assistant scenes and scripts report state "unknown" until their first activation.
+        if low_state == "unknown" and domain not in ("scene", "script"):
             continue
         attrs = st.get("attributes") if isinstance(st.get("attributes"), dict) else {}
         if attrs.get("hidden") or attrs.get("entity_category") == "diagnostic":
@@ -769,17 +773,26 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
         elif domain in ("scene", "script"):
             raw_targets = attrs.get("entity_id")
             target_ids: list[str] = []
+            target_count = 0
+            targets_truncated = False
             if isinstance(raw_targets, list):
+                target_count = len(raw_targets)
+                if target_count > 32:
+                    targets_truncated = True
                 for tid in raw_targets[:32]:
                     ts = str(tid or "").strip()
                     if ENTITY_ID_RE.match(ts):
                         target_ids.append(ts)
+                    else:
+                        targets_truncated = True
             scenes.append({
                 "entityId": eid,
                 "domain": domain,
                 "name": name,
                 "groupName": clean_text(attrs.get("group_name") or "", 36),
                 "targetEntityIds": target_ids,
+                "targetCount": target_count,
+                "targetsTruncated": targets_truncated,
             })
 
     dom_ord = {"light": 0, "switch": 1, "input_boolean": 2, "fan": 3, "lock": 4, "cover": 5}

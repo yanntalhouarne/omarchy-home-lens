@@ -23,6 +23,15 @@ var TEMP_PRESETS = [
   { id: "cool",    kelvin: 6000, hex: "#d8ebff", rgb: [216, 235, 255], labelKey: "lights.tempCool" }
 ]
 
+var MOOD_PRESETS = [
+  { id: "relax",    kelvin: 2500, rgb: [255, 168, 88],  brightnessPct: 55,  hex: "#ffa858", preferRgb: false, labelKey: "lights.moodRelax" },
+  { id: "movie",    kelvin: 2200, rgb: [139, 92, 246],  brightnessPct: 22,  hex: "#8b5cf6", preferRgb: true,  labelKey: "lights.moodMovie" },
+  { id: "focus",    kelvin: 5000, rgb: [224, 242, 254], brightnessPct: 100, hex: "#e0f2fe", preferRgb: false, labelKey: "lights.moodFocus" },
+  { id: "sunset",   kelvin: 2100, rgb: [255, 107, 53],  brightnessPct: 65,  hex: "#ff6b35", preferRgb: true,  labelKey: "lights.moodSunset" },
+  { id: "candle",   kelvin: 2000, rgb: [255, 140, 42],  brightnessPct: 30,  hex: "#ff8c2a", preferRgb: false, labelKey: "lights.moodCandle" },
+  { id: "energize", kelvin: 6200, rgb: [56, 189, 248],  brightnessPct: 95,  hex: "#38bdf8", preferRgb: false, labelKey: "lights.moodEnergize" }
+]
+
 function isList(v) {
   return Array.isArray(v) || Boolean(v && typeof v === "object" && typeof v.length === "number")
 }
@@ -289,35 +298,86 @@ function clampKelvinForLight(dev, kelvin) {
   return Math.max(lo, Math.min(hi, k))
 }
 
+function buildMoodPayload(dev, mood) {
+  if (!mood) return null
+  var bp = Math.max(1, Math.min(100, Math.round(Number(mood.brightnessPct) || 60)))
+  var out = { brightnessPct: bp }
+  if (dev && mood.preferRgb && dev.supportsColor && mood.rgb) {
+    out.rgbColor = mood.rgb
+  } else if (dev && dev.supportsColorTemp) {
+    out.colorTempKelvin = clampKelvinForLight(dev, mood.kelvin)
+  } else if (dev && dev.supportsColor && mood.rgb) {
+    out.rgbColor = mood.rgb
+  }
+  return out
+}
+
+function effectSupportingMemberCount(dev, devices) {
+  if (!dev || dev.domain !== "light" || !dev.isGroup) return 0
+  var members = toArray(dev.memberIds)
+  if (members.length === 0) return 0
+  var byId = {}
+  var ds = toArray(devices)
+  for (var i = 0; i < ds.length; i++) if (ds[i] && ds[i].entityId) byId[ds[i].entityId] = ds[i]
+  var cnt = 0
+  for (var m = 0; m < members.length; m++) {
+    var md = byId[members[m]]
+    if (md && toArray(md.effects).length > 0) cnt++
+  }
+  return cnt
+}
+
+function effectTargetIdsForLight(dev, devices, effectName) {
+  if (!dev || dev.domain !== "light" || !ENTITY_RE.test(String(dev.entityId || ""))) return []
+  if (!dev.isGroup) return [dev.entityId]
+  var members = toArray(dev.memberIds)
+  if (members.length === 0) return [dev.entityId]
+  var byId = {}
+  var ds = toArray(devices)
+  for (var i = 0; i < ds.length; i++) if (ds[i] && ds[i].entityId) byId[ds[i].entityId] = ds[i]
+  var ef = String(effectName || "")
+  var matched = []
+  var anyMemberFound = false
+  for (var m = 0; m < members.length; m++) {
+    var md = byId[members[m]]
+    if (!md) continue
+    anyMemberFound = true
+    var effs = toArray(md.effects)
+    if (effs.indexOf(ef) >= 0 && ENTITY_RE.test(String(md.entityId || ""))) {
+      matched.push(md.entityId)
+    }
+  }
+  if (matched.length > 0) return matched
+  return anyMemberFound ? [] : [dev.entityId]
+}
+
+// Strict explicit target match only: never match by name, and only show scenes in a light's tray
+// whose ENTIRE declared target set is contained within this light (or this light group's members)
+// so activating from a single-light tray can never unexpectedly change unrelated devices.
 function matchingScenesForLight(dev, scenes) {
   if (!dev || dev.domain !== "light") return []
   var scs = toArray(scenes)
-  var ids = {}
-  if (dev.entityId) ids[String(dev.entityId)] = true
+  var allowed = {}
+  if (dev.entityId) allowed[String(dev.entityId)] = true
   var members = toArray(dev.memberIds)
   for (var m = 0; m < members.length; m++) {
-    if (members[m]) ids[String(members[m])] = true
+    if (members[m]) allowed[String(members[m])] = true
   }
-  var devNameLow = String(dev.name || "").trim().toLowerCase()
   var out = []
   for (var i = 0; i < scs.length; i++) {
     var sc = scs[i]
-    if (!sc || sc.domain !== "scene") continue
-    var matched = false
+    if (!sc || sc.domain !== "scene" || sc.targetsTruncated) continue
     var targets = toArray(sc.targetEntityIds)
+    if (targets.length === 0) continue
+    if (sc.targetCount !== undefined && Number(sc.targetCount) !== targets.length) continue
+    var allContained = true
     for (var t = 0; t < targets.length; t++) {
-      if (ids[String(targets[t])]) {
-        matched = true
+      if (!allowed[String(targets[t])]) {
+        allContained = false
         break
       }
     }
-    if (!matched && sc.groupName && devNameLow) {
-      var gLow = String(sc.groupName).trim().toLowerCase()
-      if (gLow && (devNameLow === gLow || devNameLow.indexOf(gLow + " ") === 0 || gLow.indexOf(devNameLow + " ") === 0)) {
-        matched = true
-      }
-    }
-    if (matched) out.push(sc)
+    if (allContained) out.push(sc)
     if (out.length >= 8) break
   }
   return out
@@ -529,11 +589,11 @@ function buildDemoState() {
     { entityId: "binary_sensor.front_door", domain: "binary_sensor", name: "Front Door", deviceClass: "door", value: "off", unit: "", active: false }
   ]
   var scenes = [
-    { entityId: "scene.focus_work", domain: "scene", name: "Focus Work", groupName: "Office", targetEntityIds: ["light.office_desk"] },
-    { entityId: "scene.movie_night", domain: "scene", name: "Movie Night", groupName: "Living Room", targetEntityIds: ["light.living_room"] },
-    { entityId: "scene.relax_warm", domain: "scene", name: "Relax Warm", groupName: "Living Room", targetEntityIds: ["light.living_room"] },
-    { entityId: "scene.goodnight", domain: "scene", name: "Goodnight All Off", groupName: "", targetEntityIds: ["light.living_room", "light.bedroom_lamp"] },
-    { entityId: "script.brew_morning", domain: "script", name: "Morning Warmup", groupName: "", targetEntityIds: [] }
+    { entityId: "scene.focus_work", domain: "scene", name: "Focus Work", groupName: "Office", targetEntityIds: ["light.office_desk"], targetCount: 1, targetsTruncated: false },
+    { entityId: "scene.movie_night", domain: "scene", name: "Movie Night", groupName: "Living Room", targetEntityIds: ["light.living_room"], targetCount: 1, targetsTruncated: false },
+    { entityId: "scene.relax_warm", domain: "scene", name: "Relax Warm", groupName: "Living Room", targetEntityIds: ["light.living_room"], targetCount: 1, targetsTruncated: false },
+    { entityId: "scene.goodnight", domain: "scene", name: "Goodnight All Off", groupName: "", targetEntityIds: ["light.living_room", "light.bedroom_lamp"], targetCount: 2, targetsTruncated: false },
+    { entityId: "script.brew_morning", domain: "script", name: "Morning Warmup", groupName: "", targetEntityIds: [], targetCount: 0, targetsTruncated: false }
   ]
   return {
     configured: true,

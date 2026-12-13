@@ -94,5 +94,13 @@
   "lights.effects": "Effekter",
   "lights.scenes": "Lysscener",
   "lights.allScenes": "Alle scener",
-  "scenes.search": "Filtrér scener og scripts…"
+  "scenes.search": "Filtrér scener og scripts…",
+  "lights.moods": "Stemning",
+  "lights.moodRelax": "Afslap",
+  "lights.moodMovie": "Film",
+  "lights.moodFocus": "Fokus",
+  "lights.moodSunset": "Solnedgang",
+  "lights.moodCandle": "Stearin",
+  "lights.moodEnergize": "Energi",
+  "lights.effectsPartial": "Effekter (%1/%2 lys)"
 }
