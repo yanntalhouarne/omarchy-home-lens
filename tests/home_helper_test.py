@@ -397,6 +397,17 @@ class HomeHelperTest(unittest.TestCase):
                 self.assertTrue(ok_a["ok"], ok_a)
                 self.assertEqual(len(calls_a), 1)
 
+                # 4b. Instant same-origin rename of Cabin keeps Home active and updates Cabin's label
+                ren_b = HH.cmd_save_config(
+                    json.dumps({"id": id_b, "name": "Lake Cabin", "url": url_b, "token": ""}),
+                    creds_path=cpath,
+                )
+                self.assertTrue(ren_b["ok"], ren_b)
+                self.assertTrue(ren_b.get("renamedOnly"))
+                self.assertEqual(ren_b["activeInstanceId"], "default")
+                cabin_entry = next(i for i in ren_b["instances"] if i["id"] == id_b)
+                self.assertEqual(cabin_entry["name"], "Lake Cabin")
+
                 # 5. Remove Cabin -> Home remains; remove Home -> file unlinked cleanly
                 rem_b = HH.cmd_remove_instance(id_b, creds_path=cpath)
                 self.assertTrue(rem_b["ok"], rem_b)
@@ -425,6 +436,40 @@ class HomeHelperTest(unittest.TestCase):
             srv_a.server_close()
             srv_b.shutdown()
             srv_b.server_close()
+
+    def test_save_rejected_if_store_cleared_while_connecting(self) -> None:
+        tok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.concurrent_clear_tok"
+        with tempfile.TemporaryDirectory() as td:
+            cpath = os.path.join(td, "credentials.json")
+
+            class RaceHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: object) -> None:
+                    pass
+
+                def do_GET(self) -> None:
+                    # Simulate Disconnect clearing credentials while Connect is checking /api/
+                    HH.cmd_clear_config(creds_path=cpath)
+                    body = b'{"message":"API running."}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            srv = _TestServer(("127.0.0.1", 0), RaceHandler)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                url = f"http://127.0.0.1:{port}"
+                HH._write_creds({"id": "default", "name": "Home", "baseUrl": url, "token": tok, "pinnedFingerprint": ""}, creds_path=cpath)
+                res = HH.cmd_save_config(json.dumps({"name": "Home 2", "url": url, "token": tok, "addNew": True}), creds_path=cpath)
+                self.assertFalse(res["ok"])
+                self.assertTrue(res.get("staleStore"))
+                # Cleared credentials MUST NOT be restored!
+                self.assertFalse(os.path.exists(cpath))
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":

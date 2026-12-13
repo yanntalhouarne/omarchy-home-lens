@@ -40,6 +40,7 @@ Item {
   property bool loadingSnapshot: false
   property bool savingConfig: false
   property bool switchingInstance: false
+  property bool mutatingConfig: false
   property bool scanningHa: false
   property bool scanDone: false
   property var discoveredServers: []
@@ -53,6 +54,7 @@ Item {
   property bool showGuide: false
   property bool addingInstance: false
   property string editingInstanceId: ""
+  property string editingInstanceName: ""
   property string prePinUrl: ""
   property string prePinHex: ""
   property string armedKey: ""
@@ -150,35 +152,57 @@ Item {
   function _beginAddInstance() {
     addingInstance = true
     editingInstanceId = ""
+    editingInstanceName = ""
     haNameInput.text = ""
     haUrlInput.text = ""
     haTokenInput.text = ""
     prePinUrl = ""
     prePinHex = ""
+    haNameInput.forceActiveFocus()
   }
 
-  function _beginEditInstance(inst) {
+  function _beginEditInstance(inst, focusName) {
     if (!inst) return
     addingInstance = false
     editingInstanceId = String(inst.id || "")
+    editingInstanceName = String(inst.name || inst.baseUrl || "")
     haNameInput.text = String(inst.name || "")
     haUrlInput.text = String(inst.baseUrl || "")
     haTokenInput.text = ""
     prePinUrl = ""
     prePinHex = ""
+    if (focusName) {
+      haNameInput.forceActiveFocus()
+      haNameInput.selectAll()
+    }
+  }
+
+  function _submitConfigForm() {
+    if (popup.mutatingConfig) return
+    var u = haUrlInput.text.trim()
+    var pin = (popup.prePinHex && u === popup.prePinUrl) ? popup.prePinHex : ""
+    popup.saveConfigRequested(
+      popup.addingInstance ? "" : popup.editingInstanceId,
+      haNameInput.text.trim(),
+      u,
+      haTokenInput.text.trim(),
+      pin,
+      popup.addingInstance
+    )
   }
 
   function _loadActiveIntoForm() {
     var list = Model.toArray(popup.instancesList)
     for (var i = 0; i < list.length; i++) {
       if (list[i] && list[i].id === popup.activeInstanceId) {
-        _beginEditInstance(list[i])
+        _beginEditInstance(list[i], false)
         return
       }
     }
     if (popup.baseUrl) {
       addingInstance = false
       editingInstanceId = popup.activeInstanceId
+      editingInstanceName = popup.activeInstanceName || popup.baseUrl
       haNameInput.text = popup.activeInstanceName
       haUrlInput.text = popup.baseUrl
       haTokenInput.text = ""
@@ -191,6 +215,7 @@ Item {
     showSetup = false
     addingInstance = false
     editingInstanceId = ""
+    editingInstanceName = ""
     prePinUrl = ""
     prePinHex = ""
     haTokenInput.text = ""
@@ -414,7 +439,7 @@ Item {
             MouseArea {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
-              enabled: !popup.switchingInstance && !instPill.isActive
+              enabled: !popup.mutatingConfig && !instPill.isActive
               onClicked: popup.selectInstanceRequested(instPill.modelData.id)
             }
 
@@ -620,7 +645,7 @@ Item {
                   verticalPadding: Style.space(1)
                   foreground: popup.accent
                   accent: popup.accent
-                  enabled: !popup.switchingInstance
+                  enabled: !popup.mutatingConfig
                   onClicked: popup.selectInstanceRequested(instRow.modelData.id)
                 }
 
@@ -631,7 +656,8 @@ Item {
                   horizontalPadding: Style.space(4)
                   verticalPadding: Style.space(1)
                   foreground: popup.editingInstanceId === instRow.modelData.id && !popup.addingInstance ? popup.accent : popup.muted
-                  onClicked: popup._beginEditInstance(instRow.modelData)
+                  enabled: !popup.mutatingConfig
+                  onClicked: popup._beginEditInstance(instRow.modelData, true)
                 }
 
                 Button {
@@ -645,6 +671,7 @@ Item {
                   verticalPadding: Style.space(1)
                   foreground: instRow.remArmed ? popup.critCol : popup.muted
                   accent: popup.critCol
+                  enabled: !popup.mutatingConfig
                   onClicked: popup._armAction(instRow.remKey, function() {
                     popup.removeInstanceRequested(instRow.modelData.id)
                   })
@@ -716,6 +743,20 @@ Item {
           font.pixelSize: Math.max(9, Style.font.caption - 1)
         }
 
+        // Explicit form mode label so clicking Edit or + Add Instance gives immediate visual feedback
+        PlainText {
+          visible: Model.toArray(popup.instancesList).length > 0
+          width: parent.width
+          elide: Text.ElideRight
+          text: (!popup.addingInstance && popup.editingInstanceId)
+            ? strings.t("setup.editingBanner").arg(popup.editingInstanceName || popup.editingInstanceId)
+            : strings.t("setup.addInstance")
+          color: popup.accent
+          font.family: Style.font.family
+          font.pixelSize: Math.max(9, Style.font.caption - 1)
+          font.bold: true
+        }
+
         // Name + URL inputs
         RowLayout {
           width: parent.width
@@ -738,6 +779,7 @@ Item {
               font.pixelSize: Style.font.caption
               maximumLength: 28
               clip: true
+              onAccepted: popup._submitConfigForm()
               PlainText { visible: haNameInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.namePlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
             }
           }
@@ -759,6 +801,7 @@ Item {
               font.pixelSize: Style.font.caption
               maximumLength: 200
               clip: true
+              onAccepted: popup._submitConfigForm()
               PlainText { visible: haUrlInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.urlPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
             }
           }
@@ -787,6 +830,7 @@ Item {
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               clip: true
+              onAccepted: popup._submitConfigForm()
               Keys.onShortcutOverride: function(event) {
                 if (event.matches(StandardKey.Paste)
                     || (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier))
@@ -810,7 +854,16 @@ Item {
                   if (mouse.button === Qt.MiddleButton) popup.pasteTokenRequested()
                 }
               }
-              PlainText { visible: haTokenInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.tokenPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+              PlainText {
+                visible: haTokenInput.text.length === 0
+                anchors.verticalCenter: parent.verticalCenter
+                text: (!popup.addingInstance && popup.editingInstanceId)
+                  ? strings.t("setup.tokenKeepPlaceholder")
+                  : strings.t("setup.tokenPlaceholder")
+                color: popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+              }
             }
           }
           Button {
@@ -854,6 +907,7 @@ Item {
               verticalPadding: Style.space(2)
               foreground: popup.warnCol
               accent: popup.warnCol
+              enabled: !popup.mutatingConfig
               onClicked: popup.saveConfigRequested(
                 popup.addingInstance ? "" : (popup.pendingInstanceId || popup.editingInstanceId),
                 haNameInput.text.trim(),
@@ -886,6 +940,7 @@ Item {
             horizontalPadding: Style.space(8)
             verticalPadding: Style.space(3)
             foreground: popup.armedKey === "disconnect" ? popup.critCol : popup.muted
+            enabled: !popup.mutatingConfig
             onClicked: popup._armAction("disconnect", function() { popup.clearConfigRequested() })
           }
           Item { Layout.fillWidth: true }
@@ -899,25 +954,17 @@ Item {
             onClicked: { popup.showSetup = false; popup.addingInstance = false }
           }
           Button {
-            text: popup.savingConfig ? strings.t("action.connecting") : strings.t("action.connect")
+            text: popup.savingConfig
+              ? strings.t("action.connecting")
+              : ((!popup.addingInstance && popup.editingInstanceId) ? strings.t("action.saveChanges") : strings.t("action.connect"))
             fontSize: Style.font.caption
             bordered: true
             horizontalPadding: Style.space(10)
             verticalPadding: Style.space(3)
             foreground: popup.fg
             accent: popup.accent
-            onClicked: {
-              var u = haUrlInput.text.trim()
-              var pin = (popup.prePinHex && u === popup.prePinUrl) ? popup.prePinHex : ""
-              popup.saveConfigRequested(
-                popup.addingInstance ? "" : popup.editingInstanceId,
-                haNameInput.text.trim(),
-                u,
-                haTokenInput.text.trim(),
-                pin,
-                popup.addingInstance
-              )
-            }
+            enabled: !popup.mutatingConfig
+            onClicked: popup._submitConfigForm()
           }
         }
       }

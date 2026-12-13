@@ -46,6 +46,7 @@ BarWidget {
   property bool switchingInstance: false
   property bool scanningHa: false
   property bool scanDone: false
+  readonly property bool mutatingConfig: savingConfig || switchingInstance || removeProc.running || clearProc.running
   property var discoveredServers: []
   property string toastText: ""
   property bool toastIsError: false
@@ -178,7 +179,7 @@ BarWidget {
       _showToast(strings.t("toast.connected"), false)
       return
     }
-    if (saveProc.running || selectProc.running || removeProc.running) return
+    if (root.mutatingConfig) return
     configEpoch++
     _cancelInFlightOps()
     savingConfig = true
@@ -207,7 +208,7 @@ BarWidget {
       return
     }
     if (iid === root.activeInstanceId && root.connected) return
-    if (selectProc.running || saveProc.running || removeProc.running || clearProc.running) return
+    if (root.mutatingConfig) return
     configEpoch++
     _cancelInFlightOps()
     _clearEntityState()
@@ -222,7 +223,7 @@ BarWidget {
   function removeInstance(instanceId) {
     var iid = String(instanceId || "").trim()
     if (!iid || demoMode) return
-    if (removeProc.running || saveProc.running || selectProc.running || clearProc.running) return
+    if (root.mutatingConfig) return
     configEpoch++
     _cancelInFlightOps()
     lastError = ""
@@ -233,7 +234,7 @@ BarWidget {
   }
 
   function clearConfig() {
-    if (demoMode || clearProc.running || saveProc.running || selectProc.running || removeProc.running) return
+    if (demoMode || root.mutatingConfig) return
     configEpoch++
     _cancelInFlightOps()
     clearProc.buf = ""
@@ -524,10 +525,15 @@ BarWidget {
           root.pendingFingerprint = ""
           root.pendingFingerprintHex = ""
           root.lastError = ""
-          var label = root.activeInstanceName || root.baseUrl
-          root._showToast(label ? strings.t("toast.connectedNamed").arg(label) : strings.t("toast.connected"), false)
-          panel.onConfigSaved()
-          root.refreshSnapshot()
+          var label = String(d.savedName || root.activeInstanceName || root.baseUrl)
+          if (d.renamedOnly) {
+            root._showToast(strings.t("toast.renamed").arg(label), false)
+            panel.onConfigSaved()
+          } else {
+            root._showToast(label ? strings.t("toast.connectedNamed").arg(label) : strings.t("toast.connected"), false)
+            panel.onConfigSaved()
+            root.refreshSnapshot()
+          }
         } else if (d && d.tlsUntrusted) {
           root.tlsUntrusted = true
           root.pendingInstanceId = String(d.instanceId || "")
@@ -768,6 +774,7 @@ BarWidget {
       loadingSnapshot: root.loadingSnapshot
       savingConfig: root.savingConfig
       switchingInstance: root.switchingInstance
+      mutatingConfig: root.mutatingConfig
       scanningHa: root.scanningHa
       scanDone: root.scanDone
       discoveredServers: root.discoveredServers

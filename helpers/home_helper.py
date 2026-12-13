@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -277,18 +279,90 @@ def _read_creds(creds_path: str = CREDS_PATH) -> dict[str, Any] | None:
     return _active_instance(store)
 
 
-def _write_store(store: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
+def _ensure_private_parent(creds_path: str) -> str:
     parent = os.path.dirname(creds_path) or "."
     if os.path.islink(parent):
-        raise OSError("Refusing to write credentials into a symlinked directory.")
+        raise OSError("Refusing to use a symlinked credentials directory.")
     os.makedirs(parent, mode=0o700, exist_ok=True)
     pst = os.lstat(parent)
     if not stat.S_ISDIR(pst.st_mode) or pst.st_uid != os.getuid():
-        raise OSError("Refusing to write credentials into an untrusted directory.")
+        raise OSError("Refusing to use an untrusted credentials directory.")
     try:
         os.chmod(parent, 0o700)
     except OSError:
         pass
+    return parent
+
+
+@contextlib.contextmanager
+def _store_lock(creds_path: str = CREDS_PATH):
+    parent = _ensure_private_parent(creds_path)
+    lock_path = os.path.join(parent, ".ha-creds.lock")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError("Refusing to use an untrusted lock file.")
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _store_state_token(creds_path: str = CREDS_PATH) -> tuple[str, int, int, str]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(creds_path, flags)
+    except FileNotFoundError:
+        return ("missing", 0, 0, "")
+    except OSError:
+        return ("unreadable", 0, 0, "")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > MAX_CREDS_BYTES:
+            return ("invalid", int(st.st_ino), int(st.st_size), "")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            raw = fh.read(MAX_CREDS_BYTES + 1)
+        return ("present", int(st.st_ino), int(st.st_size), hashlib.sha256(raw).hexdigest())
+    except OSError:
+        return ("unreadable", 0, 0, "")
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _unlink_creds_unlocked(creds_path: str = CREDS_PATH) -> dict[str, Any]:
+    try:
+        os.unlink(creds_path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return {"ok": False, "configured": os.path.exists(creds_path), "error": clean_text(str(exc), 120)}
+    if os.path.exists(creds_path):
+        return {"ok": False, "configured": True, "error": "Credentials file still exists after deletion."}
+    return {"ok": True, "configured": False, "activeInstanceId": "", "activeInstanceName": "", "baseUrl": "", "instances": []}
+
+
+def _write_store(store: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
+    parent = _ensure_private_parent(creds_path)
     out_instances: list[dict[str, Any]] = []
     for inst in (store.get("instances") or [])[:MAX_INSTANCES]:
         out_instances.append({
@@ -925,61 +999,103 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
     if not isinstance(payload, dict):
         return {"ok": False, "error": "Invalid configuration payload."}
 
-    store, warn = _read_store(creds_path)
-    if warn == "permissive_remediated" or store is None:
-        store = {"version": 2, "activeId": "", "instances": []}
-
-    instances: list[dict[str, Any]] = list(store.get("instances") or [])
     req_id = str(payload.get("id") or "").strip().lower()
     add_new = bool(payload.get("addNew"))
-
-    target: dict[str, Any] | None = None
-    target_idx = -1
-    if req_id and INSTANCE_ID_RE.match(req_id):
-        for i, inst in enumerate(instances):
-            if inst["id"] == req_id:
-                target = inst
-                target_idx = i
-                break
-
-    raw_url = str(payload.get("url") or (target["baseUrl"] if target else "") or "").strip()
-    scheme, host, port, uerr = parse_ha_url(raw_url)
-    if uerr:
-        return {"ok": False, "error": uerr}
-    new_origin = _origin_tuple(scheme, host, port)
-
-    if target is None and not add_new:
-        for i, inst in enumerate(instances):
-            if _origin_tuple(inst["scheme"], inst["host"], inst["port"]) == new_origin:
-                target = inst
-                target_idx = i
-                break
-
-    if target is None and len(instances) >= MAX_INSTANCES:
-        return {"ok": False, "error": f"Maximum of {MAX_INSTANCES} Home Assistant instances reached."}
-
-    same_origin = bool(
-        target is not None
-        and _origin_tuple(target["scheme"], target["host"], target["port"]) == new_origin
-    )
+    raw_name = clean_text(payload.get("name") or "", 28)
     raw_tok = str(payload.get("token") or "").strip()
-    if raw_tok:
-        tok = raw_tok
-    elif same_origin and target is not None:
-        tok = str(target["token"] or "").strip()
-    else:
-        return {
-            "ok": False,
-            "error": "Enter a fresh Long-Lived Access Token when configuring a different Home Assistant server origin.",
-        }
-    if not is_valid_token(tok):
-        return {"ok": False, "error": "Enter a valid Home Assistant Long-Lived Access Token."}
+    raw_pin = normalize_fingerprint(payload.get("pinFingerprint") or "")
 
-    pin = normalize_fingerprint(payload.get("pinFingerprint") or "")
-    if not pin and same_origin and target is not None:
-        pin = target.get("pinnedFingerprint", "")
+    # Phase 1: snapshot store & validate credentials atomically under exclusive lock.
+    try:
+        with _store_lock(creds_path):
+            pre_state = _store_state_token(creds_path)
+            store, warn = _read_store(creds_path)
+            if warn == "permissive_remediated" or store is None:
+                store = {"version": 2, "activeId": "", "instances": []}
 
-    base_url = format_base_url(scheme, host, port)
+            instances: list[dict[str, Any]] = list(store.get("instances") or [])
+            target: dict[str, Any] | None = None
+            target_idx = -1
+            if req_id and INSTANCE_ID_RE.match(req_id):
+                for i, inst in enumerate(instances):
+                    if inst["id"] == req_id:
+                        target = inst
+                        target_idx = i
+                        break
+
+            raw_url = str(payload.get("url") or (target["baseUrl"] if target else "") or "").strip()
+            scheme, host, port, uerr = parse_ha_url(raw_url)
+            if uerr:
+                return {"ok": False, "error": uerr}
+            new_origin = _origin_tuple(scheme, host, port)
+
+            if target is None and not add_new:
+                for i, inst in enumerate(instances):
+                    if _origin_tuple(inst["scheme"], inst["host"], inst["port"]) == new_origin:
+                        target = inst
+                        target_idx = i
+                        break
+
+            if target is None and len(instances) >= MAX_INSTANCES:
+                return {"ok": False, "error": f"Maximum of {MAX_INSTANCES} Home Assistant instances reached."}
+
+            same_origin = bool(
+                target is not None
+                and _origin_tuple(target["scheme"], target["host"], target["port"]) == new_origin
+            )
+            if raw_tok:
+                tok = raw_tok
+            elif same_origin and target is not None:
+                tok = str(target["token"] or "").strip()
+            else:
+                return {
+                    "ok": False,
+                    "error": "Enter a fresh Long-Lived Access Token when configuring a different Home Assistant server origin.",
+                }
+            if not is_valid_token(tok):
+                return {"ok": False, "error": "Enter a valid Home Assistant Long-Lived Access Token."}
+
+            pin = raw_pin
+            if not pin and same_origin and target is not None:
+                pin = target.get("pinnedFingerprint", "")
+
+            base_url = format_base_url(scheme, host, port)
+            existing_ids = {inst["id"] for inst in instances}
+            inst_name = raw_name or (target["name"] if target else _default_instance_name(host))
+            inst_id = target["id"] if target is not None else _make_instance_id(inst_name, host, existing_ids)
+
+            # Pure rename on an existing saved instance (identical origin, unchanged token/pin):
+            # commit immediately under lock without requiring the remote server to be online.
+            if (
+                target is not None
+                and req_id
+                and same_origin
+                and not raw_tok
+                and not raw_pin
+                and raw_name
+                and raw_name != target["name"]
+            ):
+                renamed = dict(target)
+                renamed["name"] = inst_name
+                instances[target_idx] = renamed
+                kept_active = str(store.get("activeId") or inst_id)
+                new_store = {"version": 2, "activeId": kept_active, "instances": instances}
+                _write_store(new_store, creds_path)
+                act = _active_instance(new_store) or renamed
+                return {
+                    "ok": True,
+                    "configured": True,
+                    "renamedOnly": True,
+                    "savedName": inst_name,
+                    "activeInstanceId": act["id"],
+                    "activeInstanceName": act["name"],
+                    "baseUrl": act["baseUrl"],
+                    "instances": _public_instances(new_store),
+                }
+    except OSError as exc:
+        return {"ok": False, "error": clean_text(str(exc), 140)}
+
+    # Phase 2: verify connectivity / TLS pin outside the file lock so concurrent disconnects aren't blocked.
     status, _data, err, untrusted = ha_request(scheme, host, port, tok, "GET", "/api/", None, pin, ca_path, timeout=5.5)
     if untrusted:
         cert = inspect_peer_certificate(host, port, timeout=3.5)
@@ -995,10 +1111,7 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
     if err or status != 200:
         return {"ok": False, "error": err or f"Could not connect to Home Assistant ({status})."}
 
-    existing_ids = {inst["id"] for inst in instances}
-    raw_name = clean_text(payload.get("name") or "", 28)
-    inst_name = raw_name or (target["name"] if target else _default_instance_name(host))
-    inst_id = target["id"] if target is not None else _make_instance_id(inst_name, host, existing_ids)
+    # Phase 3: re-acquire lock and verify source store did NOT change (e.g. Disconnect/Remove) while connecting!
     rec = {
         "id": inst_id,
         "name": inst_name,
@@ -1009,19 +1122,27 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
         "token": tok,
         "pinnedFingerprint": pin,
     }
-    if target_idx >= 0:
-        instances[target_idx] = rec
-    else:
-        instances.append(rec)
-
-    new_store = {"version": 2, "activeId": inst_id, "instances": instances}
     try:
-        _write_store(new_store, creds_path)
+        with _store_lock(creds_path):
+            post_state = _store_state_token(creds_path)
+            if post_state != pre_state:
+                return {
+                    "ok": False,
+                    "staleStore": True,
+                    "error": "Saved Home Assistant credentials changed while connecting; please try again.",
+                }
+            if target_idx >= 0:
+                instances[target_idx] = rec
+            else:
+                instances.append(rec)
+            new_store = {"version": 2, "activeId": inst_id, "instances": instances}
+            _write_store(new_store, creds_path)
     except OSError as exc:
         return {"ok": False, "error": clean_text(str(exc), 140)}
     return {
         "ok": True,
         "configured": True,
+        "savedName": inst_name,
         "activeInstanceId": inst_id,
         "activeInstanceName": inst_name,
         "baseUrl": base_url,
@@ -1033,81 +1154,68 @@ def cmd_select_instance(instance_id: str, creds_path: str = CREDS_PATH) -> dict[
     iid = str(instance_id or "").strip().lower()
     if not INSTANCE_ID_RE.match(iid):
         return {"ok": False, "error": "Invalid Home Assistant instance ID."}
-    store, warn = _read_store(creds_path)
-    if warn == "permissive_remediated" or not store:
-        return {"ok": False, "error": "No Home Assistant instances configured."}
-    found = next((inst for inst in store["instances"] if inst["id"] == iid), None)
-    if not found:
-        return {"ok": False, "error": "Selected Home Assistant instance was not found."}
-    store["activeId"] = iid
     try:
-        _write_store(store, creds_path)
+        with _store_lock(creds_path):
+            store, warn = _read_store(creds_path)
+            if warn == "permissive_remediated" or not store:
+                return {"ok": False, "error": "No Home Assistant instances configured."}
+            found = next((inst for inst in store["instances"] if inst["id"] == iid), None)
+            if not found:
+                return {"ok": False, "error": "Selected Home Assistant instance was not found."}
+            store["activeId"] = iid
+            _write_store(store, creds_path)
+            return {
+                "ok": True,
+                "configured": True,
+                "activeInstanceId": found["id"],
+                "activeInstanceName": found["name"],
+                "baseUrl": found["baseUrl"],
+                "instances": _public_instances(store),
+            }
     except OSError as exc:
         return {"ok": False, "error": clean_text(str(exc), 140)}
-    return {
-        "ok": True,
-        "configured": True,
-        "activeInstanceId": found["id"],
-        "activeInstanceName": found["name"],
-        "baseUrl": found["baseUrl"],
-        "instances": _public_instances(store),
-    }
 
 
 def cmd_remove_instance(instance_id: str, creds_path: str = CREDS_PATH) -> dict[str, Any]:
     iid = str(instance_id or "").strip().lower()
     if not INSTANCE_ID_RE.match(iid):
         return {"ok": False, "error": "Invalid Home Assistant instance ID."}
-    store, warn = _read_store(creds_path)
-    if warn == "permissive_remediated" or not store:
-        return {"ok": False, "error": "No Home Assistant instances configured."}
-    remaining = [inst for inst in store["instances"] if inst["id"] != iid]
-    if len(remaining) == len(store["instances"]):
-        return {"ok": False, "error": "Home Assistant instance not found."}
-    if not remaining:
-        cleared = cmd_clear_config(creds_path)
-        if not cleared.get("ok"):
-            return {
-                "ok": False,
-                "configured": os.path.exists(creds_path),
-                "error": cleared.get("error") or "Could not remove saved credentials.",
-            }
-        return {
-            "ok": True,
-            "configured": False,
-            "activeInstanceId": "",
-            "activeInstanceName": "",
-            "baseUrl": "",
-            "instances": [],
-        }
-    next_active = store["activeId"] if any(i["id"] == store["activeId"] for i in remaining) else remaining[0]["id"]
-    new_store = {"version": 2, "activeId": next_active, "instances": remaining}
     try:
-        _write_store(new_store, creds_path)
+        with _store_lock(creds_path):
+            store, warn = _read_store(creds_path)
+            if warn == "permissive_remediated" or not store:
+                return {"ok": False, "error": "No Home Assistant instances configured."}
+            remaining = [inst for inst in store["instances"] if inst["id"] != iid]
+            if len(remaining) == len(store["instances"]):
+                return {"ok": False, "error": "Home Assistant instance not found."}
+            if not remaining:
+                return _unlink_creds_unlocked(creds_path)
+            next_active = store["activeId"] if any(i["id"] == store["activeId"] for i in remaining) else remaining[0]["id"]
+            new_store = {"version": 2, "activeId": next_active, "instances": remaining}
+            _write_store(new_store, creds_path)
+            act = _active_instance(new_store)
+            assert act is not None
+            return {
+                "ok": True,
+                "configured": True,
+                "activeInstanceId": act["id"],
+                "activeInstanceName": act["name"],
+                "baseUrl": act["baseUrl"],
+                "instances": _public_instances(new_store),
+            }
     except OSError as exc:
         return {"ok": False, "error": clean_text(str(exc), 140)}
-    act = _active_instance(new_store)
-    assert act is not None
-    return {
-        "ok": True,
-        "configured": True,
-        "activeInstanceId": act["id"],
-        "activeInstanceName": act["name"],
-        "baseUrl": act["baseUrl"],
-        "instances": _public_instances(new_store),
-    }
 
 
 def cmd_clear_config(creds_path: str = CREDS_PATH) -> dict[str, Any]:
+    parent = os.path.dirname(creds_path) or "."
+    if not os.path.exists(parent):
+        return {"ok": True, "configured": False, "activeInstanceId": "", "activeInstanceName": "", "baseUrl": "", "instances": []}
     try:
-        os.unlink(creds_path)
-    except FileNotFoundError:
-        pass
+        with _store_lock(creds_path):
+            return _unlink_creds_unlocked(creds_path)
     except OSError as exc:
         return {"ok": False, "configured": os.path.exists(creds_path), "error": clean_text(str(exc), 120)}
-    if os.path.exists(creds_path):
-        return {"ok": False, "configured": True, "error": "Credentials file still exists after deletion."}
-    return {"ok": True, "configured": False, "activeInstanceId": "", "activeInstanceName": "", "baseUrl": "", "instances": []}
 
 
 def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[str, Any]:
