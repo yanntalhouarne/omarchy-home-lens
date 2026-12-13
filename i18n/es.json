@@ -36,6 +36,9 @@
   "action.pin": "Fijar en Favoritos",
   "action.unpin": "Quitar de Favoritos",
   "action.howToToken": "Cómo crear un token",
+  "action.useInstance": "Usar",
+  "action.editInstance": "Editar instancia",
+  "action.removeInstance": "Eliminar instancia",
 
   "fav.empty": "Marca con estrella cualquier luz, interruptor o escena para fijarla aquí.",
   "fav.setupEmpty": "Conecta Home Assistant para controlar luces, termostatos, escenas y sensores.",
@@ -63,6 +66,10 @@
   "scenes.empty": "No se encontraron escenas ni scripts.",
 
   "setup.title": "Conectar Home Assistant",
+  "setup.savedInstances": "Instancias guardadas",
+  "setup.addInstance": "Añadir instancia",
+  "setup.activeBadge": "Activa",
+  "setup.namePlaceholder": "Nombre (ej. Casa, Oficina)",
   "setup.urlPlaceholder": "https://home.example.com o http://192.168.1.50:8123",
   "setup.tokenPlaceholder": "Token de acceso de larga duración (0600)",
   "setup.discovered": "Detectado en la red:",
@@ -73,6 +80,9 @@
   "setup.openProfile": "Abrir Seguridad",
 
   "toast.connected": "Conectado a Home Assistant",
+  "toast.connectedNamed": "Conectado a %1",
+  "toast.switched": "Cambiado a %1",
+  "toast.removed": "Instancia de Home Assistant eliminada",
   "toast.toggled": "Actualizado %1",
   "toast.sceneTriggered": "Ejecutada %1",
   "toast.allOff": "Apagadas %1 luz(ces)",

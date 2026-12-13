@@ -36,6 +36,9 @@
   "action.pin": "Pin to Favorites",
   "action.unpin": "Unpin from Favorites",
   "action.howToToken": "How to create a token",
+  "action.useInstance": "Use",
+  "action.editInstance": "Edit instance",
+  "action.removeInstance": "Remove instance",
 
   "fav.empty": "Star any light, switch, scene, or sensor in Devices / Scenes to pin it here for instant access.",
   "fav.setupEmpty": "Connect your Home Assistant instance to control lights, switches, thermostats, scenes, and sensors.",
@@ -63,6 +66,10 @@
   "scenes.empty": "No Home Assistant scenes or scripts found.",
 
   "setup.title": "Connect Home Assistant",
+  "setup.savedInstances": "Saved Instances",
+  "setup.addInstance": "Add Instance",
+  "setup.activeBadge": "Active",
+  "setup.namePlaceholder": "Name (e.g. Home, Cabin)",
   "setup.urlPlaceholder": "https://home.example.com or http://192.168.1.50:8123",
   "setup.tokenPlaceholder": "Long-Lived Access Token (stored at 0600)",
   "setup.discovered": "Found on network:",
@@ -73,6 +80,9 @@
   "setup.openProfile": "Open Security Page",
 
   "toast.connected": "Connected to Home Assistant",
+  "toast.connectedNamed": "Connected to %1",
+  "toast.switched": "Switched to %1",
+  "toast.removed": "Removed Home Assistant instance",
   "toast.toggled": "Updated %1",
   "toast.sceneTriggered": "Triggered %1",
   "toast.allOff": "Turned off %1 light(s)",

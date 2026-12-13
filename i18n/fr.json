@@ -36,6 +36,9 @@
   "action.pin": "Épingler aux favoris",
   "action.unpin": "Retirer des favoris",
   "action.howToToken": "Comment créer un jeton",
+  "action.useInstance": "Utiliser",
+  "action.editInstance": "Modifier l'instance",
+  "action.removeInstance": "Supprimer l'instance",
 
   "fav.empty": "Étoilez une lumière, un interrupteur, une scène ou un capteur pour l'épingler ici.",
   "fav.setupEmpty": "Connectez Home Assistant pour piloter vos lumières, thermostats, scènes et capteurs.",
@@ -63,6 +66,10 @@
   "scenes.empty": "Aucune scène ni script Home Assistant trouvé.",
 
   "setup.title": "Connecter Home Assistant",
+  "setup.savedInstances": "Instances enregistrées",
+  "setup.addInstance": "Ajouter une instance",
+  "setup.activeBadge": "Active",
+  "setup.namePlaceholder": "Nom (ex. Maison, Chalet)",
   "setup.urlPlaceholder": "https://home.example.com ou http://192.168.1.50:8123",
   "setup.tokenPlaceholder": "Jeton d'accès longue durée (stocké en 0600)",
   "setup.discovered": "Trouvé sur le réseau :",
@@ -73,6 +80,9 @@
   "setup.openProfile": "Ouvrir Sécurité",
 
   "toast.connected": "Connecté à Home Assistant",
+  "toast.connectedNamed": "Connecté à %1",
+  "toast.switched": "Basculé sur %1",
+  "toast.removed": "Instance Home Assistant supprimée",
   "toast.toggled": "%1 mis à jour",
   "toast.sceneTriggered": "%1 déclenchée",
   "toast.allOff": "%1 lumière(s) éteinte(s)",

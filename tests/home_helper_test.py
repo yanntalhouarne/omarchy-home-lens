@@ -276,6 +276,156 @@ class HomeHelperTest(unittest.TestCase):
             srv_b.shutdown()
             srv_b.server_close()
 
+    def test_multi_instance_switch_origin_binding_migration_and_bounded_clipboard(self) -> None:
+        calls_a: list[tuple[str, str]] = []
+        calls_b: list[tuple[str, str]] = []
+
+        def make_handler(label: str, log_list: list[tuple[str, str]], expected_tok: str):
+            class InstHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt: str, *args: object) -> None:
+                    pass
+
+                def _send(self, code: int, obj: object) -> None:
+                    body = json.dumps(obj).encode("utf-8")
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self) -> None:
+                    if self.headers.get("Authorization") != f"Bearer {expected_tok}":
+                        self._send(401, {})
+                        return
+                    if self.path == "/api/":
+                        self._send(200, {"message": f"API {label}"})
+                    elif self.path == "/api/states":
+                        self._send(200, [{
+                            "entity_id": "light.main",
+                            "state": "on",
+                            "attributes": {"friendly_name": f"{label} Light"},
+                        }])
+                    else:
+                        self._send(404, {})
+
+                def do_POST(self) -> None:
+                    if self.headers.get("Authorization") != f"Bearer {expected_tok}":
+                        self._send(401, {})
+                        return
+                    length = int(self.headers.get("Content-Length") or "0")
+                    _ = self.rfile.read(length) if length > 0 else b""
+                    log_list.append((self.path, expected_tok))
+                    self._send(200, [])
+
+            return InstHandler
+
+        tok_a = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.instanceA_token_1234"
+        tok_b = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.instanceB_token_5678"
+        srv_a = _TestServer(("127.0.0.1", 0), make_handler("Home", calls_a, tok_a))
+        srv_b = _TestServer(("127.0.0.1", 0), make_handler("Cabin", calls_b, tok_b))
+        port_a = srv_a.server_address[1]
+        port_b = srv_b.server_address[1]
+        threading.Thread(target=srv_a.serve_forever, daemon=True).start()
+        threading.Thread(target=srv_b.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                cpath = os.path.join(td, "credentials.json")
+                url_a = f"http://127.0.0.1:{port_a}"
+                url_b = f"http://127.0.0.1:{port_b}"
+
+                # 1. Legacy v1 single-instance file auto-migrates cleanly on read
+                with open(cpath, "w", encoding="utf-8") as fh:
+                    json.dump({"version": 1, "baseUrl": url_a, "token": tok_a, "pinnedFingerprint": ""}, fh)
+                os.chmod(cpath, 0o600)
+                snap_v1 = HH.cmd_snapshot(creds_path=cpath)
+                self.assertTrue(snap_v1["ok"], snap_v1)
+                self.assertEqual(snap_v1["activeInstanceId"], "default")
+                self.assertEqual(len(snap_v1["instances"]), 1)
+                self.assertEqual(snap_v1["devices"][0]["name"], "Home Light")
+
+                # 2. Add second Home Assistant instance ("Cabin")
+                add_b = HH.cmd_save_config(
+                    json.dumps({"name": "Cabin", "url": url_b, "token": tok_b, "addNew": True}),
+                    creds_path=cpath,
+                )
+                self.assertTrue(add_b["ok"], add_b)
+                id_b = add_b["activeInstanceId"]
+                self.assertEqual(add_b["activeInstanceName"], "Cabin")
+                self.assertEqual(len(add_b["instances"]), 2)
+                self.assertNotIn("token", json.dumps(add_b["instances"]))
+
+                # Snapshot now returns Cabin entities; stale expected-instance/url is rejected before network!
+                snap_b = HH.cmd_snapshot(creds_path=cpath, expected_instance=id_b, expected_url=url_b)
+                self.assertTrue(snap_b["ok"], snap_b)
+                self.assertEqual(snap_b["devices"][0]["name"], "Cabin Light")
+                stale_s = HH.cmd_snapshot(creds_path=cpath, expected_instance="default", expected_url=url_a)
+                self.assertFalse(stale_s["ok"])
+                self.assertTrue(stale_s.get("staleOrigin"))
+
+                # 3. call-service MUST refuse readOnly, missing context, or mismatched instance/origin!
+                ro_res = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "toggle", "entityId": "light.main",
+                    "expectedInstanceId": id_b, "expectedBaseUrl": url_b, "readOnly": True,
+                }), creds_path=cpath)
+                self.assertFalse(ro_res["ok"])
+                mismatch_res = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "toggle", "entityId": "light.main",
+                    "expectedInstanceId": "default", "expectedBaseUrl": url_a,
+                }), creds_path=cpath)
+                self.assertFalse(mismatch_res["ok"])
+                self.assertTrue(mismatch_res.get("staleOrigin"))
+                self.assertEqual(calls_a, [])
+                self.assertEqual(calls_b, [])
+
+                # Matching active instance (Cabin) calls ONLY Cabin!
+                ok_b = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "toggle", "entityId": "light.main",
+                    "expectedInstanceId": id_b, "expectedBaseUrl": url_b,
+                }), creds_path=cpath)
+                self.assertTrue(ok_b["ok"], ok_b)
+                self.assertEqual(len(calls_b), 1)
+                self.assertEqual(calls_a, [])
+
+                # 4. Switch active instance back to "default" (Home) and call Home!
+                sel_a = HH.cmd_select_instance("default", creds_path=cpath)
+                self.assertTrue(sel_a["ok"], sel_a)
+                self.assertEqual(sel_a["activeInstanceId"], "default")
+                ok_a = HH.cmd_call_service(json.dumps({
+                    "domain": "light", "service": "toggle", "entityId": "light.main",
+                    "expectedInstanceId": "default", "expectedBaseUrl": url_a,
+                }), creds_path=cpath)
+                self.assertTrue(ok_a["ok"], ok_a)
+                self.assertEqual(len(calls_a), 1)
+
+                # 5. Remove Cabin -> Home remains; remove Home -> file unlinked cleanly
+                rem_b = HH.cmd_remove_instance(id_b, creds_path=cpath)
+                self.assertTrue(rem_b["ok"], rem_b)
+                self.assertTrue(rem_b["configured"])
+                self.assertEqual(len(rem_b["instances"]), 1)
+                rem_a = HH.cmd_remove_instance("default", creds_path=cpath)
+                self.assertTrue(rem_a["ok"], rem_a)
+                self.assertFalse(rem_a["configured"])
+                self.assertFalse(os.path.exists(cpath))
+
+                # 6. Bounded clipboard token helper rejects oversized, short, and stalled clipboard offers
+                good_c = HH.cmd_read_token_clipboard(argv_override=[sys.executable, "-c", f"print({tok_a!r})"])
+                self.assertTrue(good_c["ok"], good_c)
+                self.assertEqual(good_c["token"], tok_a)
+                big_c = HH.cmd_read_token_clipboard(argv_override=[sys.executable, "-c", "print('A' * 2048)"], max_bytes=1024)
+                self.assertFalse(big_c["ok"])
+                self.assertIn("size limit", big_c["error"].lower())
+                short_c = HH.cmd_read_token_clipboard(argv_override=[sys.executable, "-c", "print('too-short')"])
+                self.assertFalse(short_c["ok"])
+                t0 = time.monotonic()
+                to_c = HH.cmd_read_token_clipboard(argv_override=[sys.executable, "-c", "import time; time.sleep(5)"], timeout=0.4)
+                self.assertFalse(to_c["ok"])
+                self.assertLess(time.monotonic() - t0, 1.5)
+        finally:
+            srv_a.shutdown()
+            srv_a.server_close()
+            srv_b.shutdown()
+            srv_b.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

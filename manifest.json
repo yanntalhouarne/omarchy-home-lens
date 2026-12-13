@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.yanntalhouarne.home-lens",
   "name": "HomeLens",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Yann Talhouarne",
   "license": "MIT",
-  "description": "Native Home Assistant cockpit for Omarchy: pinned favorites, lights with inline brightness bars, switches, thermostats, sensors, 1-click scenes, and zero-terminal setup",
+  "description": "Native multi-instance Home Assistant cockpit for Omarchy: switch between multiple Home Assistant servers, pinned favorites, lights with inline brightness bars, switches, thermostats, sensors, 1-click scenes, and zero-terminal setup",
   "homepage": "https://github.com/yanntalhouarne/omarchy-home-lens",
   "repository": "https://github.com/yanntalhouarne/omarchy-home-lens",
   "kinds": [
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "HomeLens",
-    "description": "Control Home Assistant lights, switches, thermostats, scenes, and sensors straight from your Omarchy top bar with 1-click LAN/VPN discovery and TOFU TLS pinning",
+    "description": "Control multiple Home Assistant instances — lights, switches, thermostats, scenes, and sensors straight from your Omarchy top bar with 1-click instance switching, LAN discovery, and TOFU TLS pinning",
     "category": "Desktop",
     "allowMultiple": false,
     "defaultSection": "right"
@@ -56,7 +56,7 @@
         "key": "favorites",
         "type": "string",
         "label": "Pinned favorite entity IDs",
-        "description": "Comma-separated Home Assistant entity IDs pinned to the Favorites tab (managed via star icons in the popup).",
+        "description": "Pinned Home Assistant entity IDs for the Favorites tab, scoped per instance (managed via star icons in the popup).",
         "defaultValue": ""
       }
     ]

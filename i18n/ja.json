@@ -36,6 +36,9 @@
   "action.pin": "お気に入りに固定",
   "action.unpin": "お気に入りから解除",
   "action.howToToken": "トークン作成手順",
+  "action.useInstance": "切替",
+  "action.editInstance": "インスタンスを編集",
+  "action.removeInstance": "インスタンスを削除",
 
   "fav.empty": "照明・スイッチ・シーン・センサーに星を付けるとここに固定されます。",
   "fav.setupEmpty": "Home Assistant を接続して照明・空調・シーン・センサーを操作します。",
@@ -63,6 +66,10 @@
   "scenes.empty": "シーンやスクリプトが見つかりません。",
 
   "setup.title": "Home Assistant を接続",
+  "setup.savedInstances": "保存済みインスタンス",
+  "setup.addInstance": "インスタンスを追加",
+  "setup.activeBadge": "使用中",
+  "setup.namePlaceholder": "名前 (例: 自宅, 別荘)",
   "setup.urlPlaceholder": "https://home.example.com または http://192.168.1.50:8123",
   "setup.tokenPlaceholder": "長期アクセストークン (0600 保存)",
   "setup.discovered": "ネットワークで検出:",
@@ -73,6 +80,9 @@
   "setup.openProfile": "セキュリティを開く",
 
   "toast.connected": "Home Assistant に接続しました",
+  "toast.connectedNamed": "%1 に接続しました",
+  "toast.switched": "%1 に切り替えました",
+  "toast.removed": "Home Assistant インスタンスを削除しました",
   "toast.toggled": "%1 を更新しました",
   "toast.sceneTriggered": "%1 を実行しました",
   "toast.allOff": "%1 件の照明をオフにしました",

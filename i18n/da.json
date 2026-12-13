@@ -36,6 +36,9 @@
   "action.pin": "Fastgør til favoritter",
   "action.unpin": "Fjern fra favoritter",
   "action.howToToken": "Sådan oprettes token",
+  "action.useInstance": "Brug",
+  "action.editInstance": "Rediger instans",
+  "action.removeInstance": "Fjern instans",
 
   "fav.empty": "Stjernemarkér lys, kontakter, scener eller sensorer for at fastgøre dem her.",
   "fav.setupEmpty": "Forbind din Home Assistant for at styre lys, kontakter, termostater og scener.",
@@ -63,6 +66,10 @@
   "scenes.empty": "Ingen scener eller scripts fundet.",
 
   "setup.title": "Forbind Home Assistant",
+  "setup.savedInstances": "Gemte instanser",
+  "setup.addInstance": "Tilføj instans",
+  "setup.activeBadge": "Aktiv",
+  "setup.namePlaceholder": "Navn (f.eks. Hjem, Sommerhus)",
   "setup.urlPlaceholder": "https://home.example.com eller http://192.168.1.50:8123",
   "setup.tokenPlaceholder": "Langtidsholdbart adgangstoken (0600)",
   "setup.discovered": "Fundet på netværket:",
@@ -73,6 +80,9 @@
   "setup.openProfile": "Åbn sikkerhedsside",
 
   "toast.connected": "Forbundet til Home Assistant",
+  "toast.connectedNamed": "Forbundet til %1",
+  "toast.switched": "Skiftede til %1",
+  "toast.removed": "Home Assistant-instans fjernet",
   "toast.toggled": "Opdaterede %1",
   "toast.sceneTriggered": "Aktiverede %1",
   "toast.allOff": "Slukkede %1 lys",

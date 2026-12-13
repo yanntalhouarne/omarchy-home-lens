@@ -36,6 +36,9 @@
   "action.pin": "An Favoriten anheften",
   "action.unpin": "Aus Favoriten entfernen",
   "action.howToToken": "Token erstellen",
+  "action.useInstance": "Nutzen",
+  "action.editInstance": "Instanz bearbeiten",
+  "action.removeInstance": "Instanz entfernen",
 
   "fav.empty": "Markiere Lichter, Schalter, Szenen oder Sensoren mit einem Stern für Schnellzugriff.",
   "fav.setupEmpty": "Verbinde dein Home Assistant, um Lichter, Schalter, Thermostate und Szenen zu steuern.",
@@ -63,6 +66,10 @@
   "scenes.empty": "Keine Szenen oder Skripte gefunden.",
 
   "setup.title": "Home Assistant verbinden",
+  "setup.savedInstances": "Gespeicherte Instanzen",
+  "setup.addInstance": "Instanz hinzufügen",
+  "setup.activeBadge": "Aktiv",
+  "setup.namePlaceholder": "Name (z.B. Zuhause, Büro)",
   "setup.urlPlaceholder": "https://home.example.com oder http://192.168.1.50:8123",
   "setup.tokenPlaceholder": "Langlebiges Zugriffstoken (0600 gespeichert)",
   "setup.discovered": "Im Netzwerk gefunden:",
@@ -73,6 +80,9 @@
   "setup.openProfile": "Sicherheitsseite öffnen",
 
   "toast.connected": "Mit Home Assistant verbunden",
+  "toast.connectedNamed": "Verbunden mit %1",
+  "toast.switched": "Gewechselt zu %1",
+  "toast.removed": "Home Assistant-Instanz entfernt",
   "toast.toggled": "%1 aktualisiert",
   "toast.sceneTriggered": "%1 ausgelöst",
   "toast.allOff": "%1 Licht(er) ausgeschaltet",

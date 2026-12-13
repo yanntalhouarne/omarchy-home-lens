@@ -18,9 +18,13 @@ Item {
   property string activeTab: "favorites"
   property bool configured: false
   property bool connected: false
+  property string activeInstanceId: ""
+  property string activeInstanceName: ""
   property string baseUrl: ""
+  property var instancesList: []
   property bool readOnlyMode: false
   property bool tlsUntrusted: false
+  property string pendingInstanceId: ""
   property string pendingFingerprint: ""
   property string pendingFingerprintHex: ""
   property string pendingUrl: ""
@@ -35,10 +39,10 @@ Item {
 
   property bool loadingSnapshot: false
   property bool savingConfig: false
+  property bool switchingInstance: false
   property bool scanningHa: false
   property bool scanDone: false
   property var discoveredServers: []
-  property string pastedToken: ""
   property string toastText: ""
   property bool toastIsError: false
 
@@ -47,6 +51,8 @@ Item {
   property string domainFilter: "all"
   property bool showSetup: false
   property bool showGuide: false
+  property bool addingInstance: false
+  property string editingInstanceId: ""
   property string prePinUrl: ""
   property string prePinHex: ""
   property string armedKey: ""
@@ -56,9 +62,11 @@ Item {
   signal refreshRequested()
   signal discoverRequested()
   signal pasteTokenRequested()
-  signal saveConfigRequested(string urlVal, string tokenVal, string pinHex)
+  signal saveConfigRequested(string editId, string nameVal, string urlVal, string tokenVal, string pinHex, bool addNew)
+  signal selectInstanceRequested(string instanceId)
+  signal removeInstanceRequested(string instanceId)
   signal clearConfigRequested()
-  signal callServiceRequested(string domain, string service, string entityId, string label, var extra)
+  signal callServiceRequested(string instanceId, string baseUrl, string domain, string service, string entityId, string label, var extra)
   signal toggleFavoriteRequested(string entityId)
   signal openHaWebRequested(string pathSuffix)
 
@@ -97,25 +105,29 @@ Item {
     }
   }
 
+  function _emitService(domain, service, entityId, label, extra) {
+    popup.callServiceRequested(popup.activeInstanceId, popup.baseUrl, domain, service, entityId, label, extra)
+  }
+
   function _toggleDevice(dev) {
     if (!dev || popup.readOnlyMode) return
-    var res = Model.resolveArmedAction(popup.armedKey, dev)
+    var res = Model.resolveArmedAction(popup.armedKey, dev, popup.activeInstanceId, popup.baseUrl)
     if (res.guarded) {
       if (res.match && res.action) {
         popup.armedKey = ""
         armTimer.stop()
-        popup.callServiceRequested(res.action.domain, res.action.service, dev.entityId, dev.name, null)
+        popup._emitService(res.action.domain, res.action.service, dev.entityId, dev.name, null)
       } else {
         popup.armedKey = res.nextKey
         armTimer.restart()
       }
       return
     }
-    popup.callServiceRequested(dev.domain, "toggle", dev.entityId, dev.name, null)
+    popup._emitService(dev.domain, "toggle", dev.entityId, dev.name, null)
   }
 
   function _confirmLabel(dev) {
-    var act = Model.guardedActionForDevice(dev)
+    var act = Model.guardedActionForDevice(dev, popup.activeInstanceId, popup.baseUrl)
     return act ? strings.t(act.labelKey) : strings.t("action.confirm")
   }
 
@@ -127,19 +139,69 @@ Item {
     return dev.isOn ? strings.t("devices.on") : strings.t("devices.off")
   }
 
+  function applyPastedToken(val) {
+    haTokenInput.text = String(val || "").slice(0, 1024)
+  }
+
+  function clearTokenInput() {
+    haTokenInput.text = ""
+  }
+
+  function _beginAddInstance() {
+    addingInstance = true
+    editingInstanceId = ""
+    haNameInput.text = ""
+    haUrlInput.text = ""
+    haTokenInput.text = ""
+    prePinUrl = ""
+    prePinHex = ""
+  }
+
+  function _beginEditInstance(inst) {
+    if (!inst) return
+    addingInstance = false
+    editingInstanceId = String(inst.id || "")
+    haNameInput.text = String(inst.name || "")
+    haUrlInput.text = String(inst.baseUrl || "")
+    haTokenInput.text = ""
+    prePinUrl = ""
+    prePinHex = ""
+  }
+
+  function _loadActiveIntoForm() {
+    var list = Model.toArray(popup.instancesList)
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === popup.activeInstanceId) {
+        _beginEditInstance(list[i])
+        return
+      }
+    }
+    if (popup.baseUrl) {
+      addingInstance = false
+      editingInstanceId = popup.activeInstanceId
+      haNameInput.text = popup.activeInstanceName
+      haUrlInput.text = popup.baseUrl
+      haTokenInput.text = ""
+    } else {
+      _beginAddInstance()
+    }
+  }
+
   function onConfigSaved() {
     showSetup = false
+    addingInstance = false
+    editingInstanceId = ""
     prePinUrl = ""
     prePinHex = ""
     haTokenInput.text = ""
   }
 
-  onPastedTokenChanged: {
-    if (pastedToken) haTokenInput.text = pastedToken
-  }
+  onActiveInstanceIdChanged: { armedKey = ""; armTimer.stop() }
+  onBaseUrlChanged: { armedKey = ""; armTimer.stop() }
+  onActiveTabChanged: { armedKey = ""; armTimer.stop() }
 
   onDevicesListChanged: {
-    if (armedKey && !Model.isArmedKeyValidForDevices(armedKey, devicesList)) {
+    if (armedKey && !Model.isArmedKeyValidForDevices(armedKey, devicesList, activeInstanceId, baseUrl)) {
       armedKey = ""
       armTimer.stop()
     }
@@ -172,7 +234,7 @@ Item {
         event.accepted = true
         return
       }
-      if (searchInput.activeFocus || haUrlInput.activeFocus || haTokenInput.activeFocus) return
+      if (searchInput.activeFocus || haNameInput.activeFocus || haUrlInput.activeFocus || haTokenInput.activeFocus) return
       if (event.key === Qt.Key_R) { popup.refreshRequested(); event.accepted = true }
       else if (event.key === Qt.Key_1) { popup.tabSelected("favorites"); event.accepted = true }
       else if (event.key === Qt.Key_2) { popup.tabSelected("devices"); event.accepted = true }
@@ -191,46 +253,46 @@ Item {
       width: parent.width
       spacing: Style.space(7)
 
-      Row {
-        spacing: Style.space(7)
+      HomeLensIcon {
+        Layout.preferredWidth: Style.space(18)
+        Layout.preferredHeight: Style.space(18)
+        iconColor: popup.accent
         Layout.alignment: Qt.AlignVCenter
-
-        HomeLensIcon {
-          width: Style.space(18)
-          height: Style.space(18)
-          iconColor: popup.accent
-          anchors.verticalCenter: parent.verticalCenter
-        }
-
-        Column {
-          spacing: 1
-          anchors.verticalCenter: parent.verticalCenter
-
-          PlainText {
-            text: strings.t("plugin.name")
-            color: popup.fg
-            font.family: Style.font.family
-            font.pixelSize: Style.font.subtitle
-            font.bold: true
-          }
-
-          PlainText {
-            text: !popup.configured
-              ? strings.t("header.notConfigured")
-              : (!popup.connected
-                  ? strings.t("header.offline")
-                  : strings.t("header.subtitle")
-                      .arg(Number(popup.summaryInfo.lightsOn) || 0)
-                      .arg(Number(popup.summaryInfo.lightsTotal) || 0)
-                      .arg(Number(popup.summaryInfo.devicesTotal) || 0))
-            color: popup.muted
-            font.family: Style.font.family
-            font.pixelSize: Math.max(9, Style.font.caption - 1)
-          }
-        }
       }
 
-      Item { Layout.fillWidth: true }
+      Column {
+        Layout.fillWidth: true
+        Layout.minimumWidth: Style.space(90)
+        spacing: 1
+        Layout.alignment: Qt.AlignVCenter
+
+        PlainText {
+          width: parent.width
+          elide: Text.ElideRight
+          text: strings.t("plugin.name")
+          color: popup.fg
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+
+        PlainText {
+          width: parent.width
+          elide: Text.ElideRight
+          text: {
+            if (!popup.configured) return strings.t("header.notConfigured")
+            var prefix = popup.activeInstanceName ? (popup.activeInstanceName + " · ") : ""
+            if (!popup.connected) return prefix + strings.t("header.offline")
+            return prefix + strings.t("header.subtitle")
+              .arg(Number(popup.summaryInfo.lightsOn) || 0)
+              .arg(Number(popup.summaryInfo.lightsTotal) || 0)
+              .arg(Number(popup.summaryInfo.devicesTotal) || 0)
+          }
+          color: popup.muted
+          font.family: Style.font.family
+          font.pixelSize: Math.max(9, Style.font.caption - 1)
+        }
+      }
 
       Rectangle {
         radius: popup._cardRadius()
@@ -310,7 +372,88 @@ Item {
         foreground: popup.setupVisible ? popup.accent : (popup.connected ? popup.okCol : popup.muted)
         onClicked: {
           popup.showSetup = !popup.showSetup
-          if (popup.showSetup && !haUrlInput.text.trim() && popup.baseUrl) haUrlInput.text = popup.baseUrl
+          if (popup.showSetup) popup._loadActiveIntoForm()
+        }
+      }
+    }
+
+    // ===================== MULTI-INSTANCE QUICK SWITCHER BAR =====================
+    RowLayout {
+      visible: !popup.setupVisible && Model.toArray(popup.instancesList).length > 1
+      width: parent.width
+      spacing: Style.space(5)
+
+      PlainText {
+        text: "󰋜"
+        color: popup.muted
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        Layout.alignment: Qt.AlignVCenter
+      }
+
+      Flow {
+        Layout.fillWidth: true
+        spacing: Style.space(4)
+
+        Repeater {
+          model: Model.toArray(popup.instancesList)
+          delegate: Rectangle {
+            id: instPill
+            required property var modelData
+            readonly property bool isActive: modelData.id === popup.activeInstanceId
+            radius: Math.max(2, popup._cardRadius() - 2)
+            color: isActive
+              ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.22)
+              : (instPillHov.hovered ? Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.08) : popup.cardBg)
+            border.width: Style.spacing.hairline
+            border.color: isActive ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.55) : popup.cardBorder
+            implicitWidth: instPillRow.implicitWidth + Style.space(12)
+            implicitHeight: Style.space(22)
+
+            HoverHandler { id: instPillHov }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              enabled: !popup.switchingInstance && !instPill.isActive
+              onClicked: popup.selectInstanceRequested(instPill.modelData.id)
+            }
+
+            Row {
+              id: instPillRow
+              anchors.centerIn: parent
+              spacing: Style.space(5)
+              Rectangle {
+                width: Style.space(6)
+                height: Style.space(6)
+                radius: height / 2
+                color: instPill.isActive ? (popup.connected ? popup.okCol : popup.warnCol) : popup.muted
+                anchors.verticalCenter: parent.verticalCenter
+              }
+              PlainText {
+                text: instPill.modelData.name
+                color: instPill.isActive ? popup.fg : popup.muted
+                font.family: Style.font.family
+                font.pixelSize: Math.max(9, Style.font.caption - 1)
+                font.bold: instPill.isActive
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+          }
+        }
+      }
+
+      Button {
+        text: "+"
+        fontSize: Style.font.caption
+        tooltipText: Model.neutralizeMarkup(strings.t("setup.addInstance"), 48)
+        bordered: true
+        horizontalPadding: Style.space(6)
+        verticalPadding: Style.space(1)
+        foreground: popup.muted
+        accent: popup.accent
+        onClicked: {
+          popup.showSetup = true
+          popup._beginAddInstance()
         }
       }
     }
@@ -363,7 +506,14 @@ Item {
 
         RowLayout {
           width: parent.width
-          PlainText { text: strings.t("setup.title"); color: popup.fg; font.family: Style.font.family; font.pixelSize: Style.font.bodySmall; font.bold: true; Layout.fillWidth: true }
+          PlainText {
+            text: popup.addingInstance || !popup.configured ? strings.t("setup.addInstance") : strings.t("setup.title")
+            color: popup.fg
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+            Layout.fillWidth: true
+          }
           Button {
             text: popup.scanningHa ? strings.t("action.scanning") : strings.t("action.scan")
             iconText: "󰍉"
@@ -385,6 +535,122 @@ Item {
             verticalPadding: Style.space(2)
             foreground: popup.showGuide ? popup.accent : popup.muted
             onClicked: popup.showGuide = !popup.showGuide
+          }
+        }
+
+        // Saved Home Assistant Instances manager (switch, edit, add, remove)
+        Column {
+          visible: Model.toArray(popup.instancesList).length > 0
+          width: parent.width
+          spacing: Style.space(4)
+
+          RowLayout {
+            width: parent.width
+            PlainText {
+              text: strings.t("setup.savedInstances")
+              color: popup.muted
+              font.family: Style.font.family
+              font.pixelSize: Math.max(9, Style.font.caption - 1)
+              font.bold: true
+              Layout.fillWidth: true
+            }
+            Button {
+              text: strings.t("setup.addInstance")
+              iconText: "+"
+              fontSize: Math.max(9, Style.font.caption - 1)
+              bordered: true
+              horizontalPadding: Style.space(7)
+              verticalPadding: Style.space(1)
+              foreground: popup.addingInstance ? popup.accent : popup.fg
+              accent: popup.accent
+              onClicked: popup._beginAddInstance()
+            }
+          }
+
+          Repeater {
+            model: Model.toArray(popup.instancesList)
+            delegate: Rectangle {
+              id: instRow
+              required property var modelData
+              readonly property bool isActive: modelData.id === popup.activeInstanceId
+              readonly property string remKey: Model.removeInstanceConfirmKey(modelData.id)
+              readonly property bool remArmed: Boolean(remKey && popup.armedKey === remKey)
+              width: parent.width
+              height: Style.space(32)
+              radius: Style.space(4)
+              color: isActive ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.12) : Qt.rgba(popup.fg.r, popup.fg.g, popup.fg.b, 0.03)
+              border.width: Style.spacing.hairline
+              border.color: isActive ? Qt.rgba(popup.accent.r, popup.accent.g, popup.accent.b, 0.45) : popup.cardBorder
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(8)
+                anchors.rightMargin: Style.space(6)
+                spacing: Style.space(6)
+
+                Rectangle {
+                  width: Style.space(6)
+                  height: Style.space(6)
+                  radius: height / 2
+                  color: instRow.isActive ? popup.okCol : popup.muted
+                }
+
+                Column {
+                  Layout.fillWidth: true
+                  spacing: 0
+                  PlainText { width: parent.width; elide: Text.ElideRight; text: instRow.modelData.name; color: popup.fg; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1); font.bold: instRow.isActive }
+                  PlainText { width: parent.width; elide: Text.ElideRight; text: instRow.modelData.baseUrl; color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(8, Style.font.caption - 2) }
+                }
+
+                PlainText {
+                  visible: instRow.isActive
+                  text: strings.t("setup.activeBadge")
+                  color: popup.okCol
+                  font.family: Style.font.family
+                  font.pixelSize: Math.max(8, Style.font.caption - 2)
+                  font.bold: true
+                }
+
+                Button {
+                  visible: !instRow.isActive
+                  text: strings.t("action.useInstance")
+                  fontSize: Math.max(8, Style.font.caption - 2)
+                  bordered: true
+                  horizontalPadding: Style.space(7)
+                  verticalPadding: Style.space(1)
+                  foreground: popup.accent
+                  accent: popup.accent
+                  enabled: !popup.switchingInstance
+                  onClicked: popup.selectInstanceRequested(instRow.modelData.id)
+                }
+
+                Button {
+                  iconText: "󰏫"
+                  iconSize: Style.font.caption
+                  tooltipText: Model.neutralizeMarkup(strings.t("action.editInstance"), 40)
+                  horizontalPadding: Style.space(4)
+                  verticalPadding: Style.space(1)
+                  foreground: popup.editingInstanceId === instRow.modelData.id && !popup.addingInstance ? popup.accent : popup.muted
+                  onClicked: popup._beginEditInstance(instRow.modelData)
+                }
+
+                Button {
+                  text: instRow.remArmed ? strings.t("action.confirm") : ""
+                  iconText: instRow.remArmed ? "" : "󰆴"
+                  fontSize: Math.max(8, Style.font.caption - 2)
+                  iconSize: Style.font.caption
+                  tooltipText: Model.neutralizeMarkup(strings.t("action.removeInstance"), 40)
+                  bordered: instRow.remArmed
+                  horizontalPadding: Style.space(4)
+                  verticalPadding: Style.space(1)
+                  foreground: instRow.remArmed ? popup.critCol : popup.muted
+                  accent: popup.critCol
+                  onClicked: popup._armAction(instRow.remKey, function() {
+                    popup.removeInstanceRequested(instRow.modelData.id)
+                  })
+                }
+              }
+            }
           }
         }
 
@@ -431,6 +697,7 @@ Item {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
+                  if (!haNameInput.text.trim() && dsChip.modelData.label) haNameInput.text = dsChip.modelData.label
                   haUrlInput.text = dsChip.modelData.url
                   popup.prePinUrl = dsChip.modelData.url
                   popup.prePinHex = dsChip.modelData.fingerprintHex || ""
@@ -449,29 +716,55 @@ Item {
           font.pixelSize: Math.max(9, Style.font.caption - 1)
         }
 
-        // URL input
-        Rectangle {
+        // Name + URL inputs
+        RowLayout {
           width: parent.width
-          implicitHeight: Style.space(28)
-          radius: Style.space(4)
-          color: popup.inputBg
-          border.width: Style.spacing.hairline
-          border.color: haUrlInput.activeFocus ? popup.accent : popup.cardBorder
-          TextInput {
-            id: haUrlInput
-            anchors.fill: parent
-            anchors.leftMargin: Style.space(8)
-            anchors.rightMargin: Style.space(8)
-            verticalAlignment: TextInput.AlignVCenter
-            color: popup.fg
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            clip: true
-            PlainText { visible: haUrlInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.urlPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+          spacing: Style.space(6)
+          Rectangle {
+            Layout.preferredWidth: Style.space(146)
+            implicitHeight: Style.space(28)
+            radius: Style.space(4)
+            color: popup.inputBg
+            border.width: Style.spacing.hairline
+            border.color: haNameInput.activeFocus ? popup.accent : popup.cardBorder
+            TextInput {
+              id: haNameInput
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(8)
+              verticalAlignment: TextInput.AlignVCenter
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              maximumLength: 28
+              clip: true
+              PlainText { visible: haNameInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.namePlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+            }
+          }
+          Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: Style.space(28)
+            radius: Style.space(4)
+            color: popup.inputBg
+            border.width: Style.spacing.hairline
+            border.color: haUrlInput.activeFocus ? popup.accent : popup.cardBorder
+            TextInput {
+              id: haUrlInput
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(8)
+              verticalAlignment: TextInput.AlignVCenter
+              color: popup.fg
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              maximumLength: 200
+              clip: true
+              PlainText { visible: haUrlInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.urlPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
+            }
           }
         }
 
-        // Token input + Paste button
+        // Token input (bounded clipboard paste only) + Paste button
         RowLayout {
           width: parent.width
           spacing: Style.space(6)
@@ -489,10 +782,34 @@ Item {
               anchors.rightMargin: Style.space(8)
               verticalAlignment: TextInput.AlignVCenter
               echoMode: TextInput.Password
+              maximumLength: 1024
               color: popup.fg
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               clip: true
+              Keys.onShortcutOverride: function(event) {
+                if (event.matches(StandardKey.Paste)
+                    || (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier))
+                    || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))) {
+                  event.accepted = true
+                }
+              }
+              Keys.onPressed: function(event) {
+                if (event.matches(StandardKey.Paste)
+                    || (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier))
+                    || (event.key === Qt.Key_Insert && (event.modifiers & Qt.ShiftModifier))) {
+                  event.accepted = true
+                  popup.pasteTokenRequested()
+                }
+              }
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.MiddleButton | Qt.RightButton
+                onPressed: function(mouse) {
+                  mouse.accepted = true
+                  if (mouse.button === Qt.MiddleButton) popup.pasteTokenRequested()
+                }
+              }
               PlainText { visible: haTokenInput.text.length === 0; anchors.verticalCenter: parent.verticalCenter; text: strings.t("setup.tokenPlaceholder"); color: popup.muted; font.family: Style.font.family; font.pixelSize: Math.max(9, Style.font.caption - 1) }
             }
           }
@@ -537,7 +854,14 @@ Item {
               verticalPadding: Style.space(2)
               foreground: popup.warnCol
               accent: popup.warnCol
-              onClicked: popup.saveConfigRequested(haUrlInput.text.trim() || popup.pendingUrl, haTokenInput.text.trim(), popup.pendingFingerprintHex)
+              onClicked: popup.saveConfigRequested(
+                popup.addingInstance ? "" : (popup.pendingInstanceId || popup.editingInstanceId),
+                haNameInput.text.trim(),
+                haUrlInput.text.trim() || popup.pendingUrl,
+                haTokenInput.text.trim(),
+                popup.pendingFingerprintHex,
+                popup.addingInstance
+              )
             }
           }
         }
@@ -556,7 +880,7 @@ Item {
           width: parent.width
           spacing: Style.space(6)
           Button {
-            visible: popup.configured
+            visible: popup.configured && Model.toArray(popup.instancesList).length <= 1
             text: popup.armedKey === "disconnect" ? strings.t("action.confirm") : strings.t("action.disconnect")
             fontSize: Style.font.caption
             horizontalPadding: Style.space(8)
@@ -572,7 +896,7 @@ Item {
             horizontalPadding: Style.space(8)
             verticalPadding: Style.space(3)
             foreground: popup.muted
-            onClicked: popup.showSetup = false
+            onClicked: { popup.showSetup = false; popup.addingInstance = false }
           }
           Button {
             text: popup.savingConfig ? strings.t("action.connecting") : strings.t("action.connect")
@@ -585,7 +909,14 @@ Item {
             onClicked: {
               var u = haUrlInput.text.trim()
               var pin = (popup.prePinHex && u === popup.prePinUrl) ? popup.prePinHex : ""
-              popup.saveConfigRequested(u, haTokenInput.text.trim(), pin)
+              popup.saveConfigRequested(
+                popup.addingInstance ? "" : popup.editingInstanceId,
+                haNameInput.text.trim(),
+                u,
+                haTokenInput.text.trim(),
+                pin,
+                popup.addingInstance
+              )
             }
           }
         }
@@ -643,7 +974,7 @@ Item {
                 readonly property bool isDev: !isScene && !isSensor
                 readonly property bool isOn: Boolean(modelData.isOn)
                 readonly property bool hasDim: isDev && Boolean(modelData.dimmable) && isOn
-                readonly property var guardedAct: Model.guardedActionForDevice(modelData)
+                readonly property var guardedAct: Model.guardedActionForDevice(modelData, popup.activeInstanceId, popup.baseUrl)
                 readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: favCol.width
@@ -708,7 +1039,7 @@ Item {
                       verticalPadding: Style.space(2)
                       foreground: popup.fg
                       accent: popup.accent
-                      onClicked: popup.callServiceRequested(fCard.modelData.domain, "turn_on", fCard.modelData.entityId, fCard.modelData.name, null)
+                      onClicked: popup._emitService(fCard.modelData.domain, "turn_on", fCard.modelData.entityId, fCard.modelData.name, null)
                     }
 
                     // Device Toggle button
@@ -760,7 +1091,7 @@ Item {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: function(mouse) {
                           var pct = Math.max(5, Math.min(100, Math.round((mouse.x / Math.max(1, parent.width)) * 100)))
-                          popup.callServiceRequested("light", "turn_on", fCard.modelData.entityId, fCard.modelData.name, { brightnessPct: pct })
+                          popup._emitService("light", "turn_on", fCard.modelData.entityId, fCard.modelData.name, { brightnessPct: pct })
                         }
                       }
                     }
@@ -782,7 +1113,7 @@ Item {
                           MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: popup.callServiceRequested("light", "turn_on", fCard.modelData.entityId, fCard.modelData.name, { brightnessPct: bStep.modelData })
+                            onClicked: popup._emitService("light", "turn_on", fCard.modelData.entityId, fCard.modelData.name, { brightnessPct: bStep.modelData })
                           }
                         }
                       }
@@ -835,17 +1166,19 @@ Item {
 
         Button {
           visible: !popup.readOnlyMode && (Number(popup.summaryInfo.lightsOn) || 0) > 0
-          text: popup.armedKey === "allOff" ? strings.t("action.confirm") : strings.t("action.allLightsOff")
+          readonly property string allOffKey: Model.allLightsOffConfirmKey(popup.activeInstanceId, popup.baseUrl)
+          readonly property bool allOffArmed: Boolean(allOffKey && popup.armedKey === allOffKey)
+          text: allOffArmed ? strings.t("action.confirm") : strings.t("action.allLightsOff")
           iconText: "󰌶"
           fontSize: Math.max(9, Style.font.caption - 1)
           iconSize: Style.font.caption
           bordered: true
           horizontalPadding: Style.space(7)
           verticalPadding: Style.space(3)
-          foreground: popup.armedKey === "allOff" ? popup.warnCol : popup.fg
+          foreground: allOffArmed ? popup.warnCol : popup.fg
           accent: popup.warnCol
-          onClicked: popup._armAction("allOff", function() {
-            popup.callServiceRequested("light", "turn_off", "all", strings.t("action.allLightsOff"), null)
+          onClicked: if (allOffKey) popup._armAction(allOffKey, function() {
+            popup._emitService("light", "turn_off", "all", strings.t("action.allLightsOff"), null)
           })
         }
       }
@@ -915,7 +1248,7 @@ Item {
                 id: dRow
                 required property var modelData
                 readonly property bool isFav: Model.isFavorite(popup.favoritesCsv, modelData.entityId)
-                readonly property var guardedAct: Model.guardedActionForDevice(modelData)
+                readonly property var guardedAct: Model.guardedActionForDevice(modelData, popup.activeInstanceId, popup.baseUrl)
                 readonly property bool isArmed: Boolean(guardedAct && popup.armedKey === guardedAct.key)
 
                 width: devCol.width
@@ -1034,7 +1367,7 @@ Item {
                 verticalPadding: Style.space(2)
                 foreground: popup.fg
                 accent: popup.accent
-                onClicked: popup.callServiceRequested("climate", "set_temperature", thCard.modelData.entityId, thCard.modelData.name, { temperature: thCard.modelData.targetTemp - 0.5 })
+                onClicked: popup._emitService("climate", "set_temperature", thCard.modelData.entityId, thCard.modelData.name, { temperature: thCard.modelData.targetTemp - 0.5 })
               }
 
               PlainText {
@@ -1055,7 +1388,7 @@ Item {
                 verticalPadding: Style.space(2)
                 foreground: popup.fg
                 accent: popup.accent
-                onClicked: popup.callServiceRequested("climate", "set_temperature", thCard.modelData.entityId, thCard.modelData.name, { temperature: thCard.modelData.targetTemp + 0.5 })
+                onClicked: popup._emitService("climate", "set_temperature", thCard.modelData.entityId, thCard.modelData.name, { temperature: thCard.modelData.targetTemp + 0.5 })
               }
             }
           }
@@ -1197,7 +1530,7 @@ Item {
                   verticalPadding: Style.space(2)
                   foreground: popup.fg
                   accent: popup.accent
-                  onClicked: popup.callServiceRequested(scTile.modelData.domain, "turn_on", scTile.modelData.entityId, scTile.modelData.name, null)
+                  onClicked: popup._emitService(scTile.modelData.domain, "turn_on", scTile.modelData.entityId, scTile.modelData.name, null)
                 }
               }
             }

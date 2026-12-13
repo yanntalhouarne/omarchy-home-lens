@@ -22,8 +22,14 @@ BarWidget {
 
   property bool configured: false
   property bool connected: false
+  property bool pollSuppressed: false
+  property int configEpoch: 0
+  property string activeInstanceId: ""
+  property string activeInstanceName: ""
   property string baseUrl: ""
+  property var instancesList: []
   property bool tlsUntrusted: false
+  property string pendingInstanceId: ""
   property string pendingFingerprint: ""
   property string pendingFingerprintHex: ""
   property string pendingUrl: ""
@@ -37,23 +43,26 @@ BarWidget {
 
   property bool loadingSnapshot: false
   property bool savingConfig: false
+  property bool switchingInstance: false
   property bool scanningHa: false
   property bool scanDone: false
   property var discoveredServers: []
-  property string pastedToken: ""
   property string toastText: ""
   property bool toastIsError: false
 
   readonly property var demoData: demoMode ? Model.buildDemoState() : null
   readonly property bool effectiveConfigured: demoMode ? true : configured
   readonly property bool effectiveConnected: demoMode ? true : connected
+  readonly property string effectiveActiveInstanceId: (demoMode && demoData) ? demoData.activeInstanceId : activeInstanceId
+  readonly property string effectiveActiveInstanceName: (demoMode && demoData) ? demoData.activeInstanceName : activeInstanceName
   readonly property string effectiveBaseUrl: (demoMode && demoData) ? demoData.baseUrl : baseUrl
+  readonly property var effectiveInstances: (demoMode && demoData) ? demoData.instances : instancesList
   readonly property var effectiveDevices: (demoMode && demoData) ? demoData.devices : devicesList
   readonly property var effectiveThermostats: (demoMode && demoData) ? demoData.thermostats : thermostatsList
   readonly property var effectiveSensors: (demoMode && demoData) ? demoData.sensors : sensorsList
   readonly property var effectiveScenes: (demoMode && demoData) ? demoData.scenes : scenesList
   readonly property var effectiveSummary: (demoMode && demoData) ? demoData.summary : summaryInfo
-  readonly property string effectiveFavoritesCsv: (demoMode && demoData) ? demoData.favoritesCsv : favoritesSetting
+  readonly property string effectiveFavoritesCsv: (demoMode && demoData) ? demoData.favoritesCsv : Model.favoritesCsvForInstance(favoritesSetting, activeInstanceId)
 
   readonly property string healthState: Model.computeHealthState(effectiveConfigured, effectiveConnected)
   readonly property int lightsOn: (effectiveSummary && Number(effectiveSummary.lightsOn)) ? Number(effectiveSummary.lightsOn) : 0
@@ -95,13 +104,54 @@ BarWidget {
 
   function close() {
     popupOpen = false
+    panel.clearTokenInput()
+  }
+
+  function _cancelInFlightOps() {
+    snapshotWatchdog.stop()
+    postActionTimer.stop()
+    svcWatchdog.stop()
+    if (snapshotProc.running) { snapshotProc.running = false; snapshotProc.buf = "" }
+    loadingSnapshot = false
+    if (svcProc.running) {
+      svcProc.payload = ""
+      svcProc.stdinEnabled = false
+      svcProc.running = false
+      svcProc.buf = ""
+    }
+  }
+
+  function _clearEntityState() {
+    connected = false
+    tlsUntrusted = false
+    pendingInstanceId = ""
+    pendingFingerprint = ""
+    pendingFingerprintHex = ""
+    pendingUrl = ""
+    devicesList = []
+    thermostatsList = []
+    sensorsList = []
+    scenesList = []
+    summaryInfo = ({ lightsOn: 0, lightsTotal: 0, devicesTotal: 0, sensorsTotal: 0, scenesTotal: 0 })
   }
 
   function refreshSnapshot() {
-    if (demoMode || snapshotProc.running) return
+    if (demoMode || pollSuppressed || savingConfig || switchingInstance || removeProc.running || clearProc.running || snapshotProc.running) return
     loadingSnapshot = true
     snapshotProc.buf = ""
-    snapshotProc.command = ["python3", "-B", helperPath, "snapshot"]
+    snapshotProc.reqEpoch = root.configEpoch
+    snapshotProc.reqInstanceId = root.activeInstanceId
+    snapshotProc.reqOrigin = Model.normalizeOriginKey(root.baseUrl)
+    var cmd = ["python3", "-B", helperPath, "snapshot"]
+    if (root.activeInstanceId) {
+      cmd.push("--expected-instance")
+      cmd.push(root.activeInstanceId)
+    }
+    if (root.baseUrl) {
+      cmd.push("--expected-url")
+      cmd.push(root.baseUrl)
+    }
+    snapshotProc.command = cmd
     snapshotProc.running = true
     snapshotWatchdog.restart()
   }
@@ -118,68 +168,129 @@ BarWidget {
   function pasteTokenFromClipboard() {
     if (demoMode || pasteProc.running) return
     pasteProc.buf = ""
-    pasteProc.command = ["wl-paste", "--no-newline"]
+    pasteProc.command = ["python3", "-B", helperPath, "read-token-clipboard"]
     pasteProc.running = true
+    pasteWatchdog.restart()
   }
 
-  function saveConfig(urlVal, tokenVal, pinHex) {
+  function saveConfig(editId, nameVal, urlVal, tokenVal, pinHex, addNew) {
     if (demoMode) {
       _showToast(strings.t("toast.connected"), false)
       return
     }
-    if (saveProc.running) {
-      saveProc.payload = ""
-      saveProc.stdinEnabled = false
-      saveProc.running = false
-    }
+    if (saveProc.running || selectProc.running || removeProc.running) return
+    configEpoch++
+    _cancelInFlightOps()
     savingConfig = true
     lastError = ""
     saveProc.buf = ""
+    saveProc.reqEpoch = root.configEpoch
     saveProc.payload = JSON.stringify({
+      id: String(editId || "").trim(),
+      name: String(nameVal || "").trim(),
       url: String(urlVal || "").trim(),
       token: String(tokenVal || "").trim(),
-      pinFingerprint: String(pinHex || "").trim()
+      pinFingerprint: String(pinHex || "").trim(),
+      addNew: Boolean(addNew)
     })
     saveProc.stdinEnabled = true
     saveProc.command = ["python3", "-B", helperPath, "save-config"]
     saveProc.running = true
+    saveWatchdog.restart()
+  }
+
+  function selectInstance(instanceId) {
+    var iid = String(instanceId || "").trim()
+    if (!iid) return
+    if (demoMode) {
+      _showToast(strings.t("toast.switched").arg(iid), false)
+      return
+    }
+    if (iid === root.activeInstanceId && root.connected) return
+    if (selectProc.running || saveProc.running || removeProc.running || clearProc.running) return
+    configEpoch++
+    _cancelInFlightOps()
+    _clearEntityState()
+    switchingInstance = true
+    lastError = ""
+    selectProc.buf = ""
+    selectProc.reqEpoch = root.configEpoch
+    selectProc.command = ["python3", "-B", helperPath, "select-instance", "--id", iid]
+    selectProc.running = true
+  }
+
+  function removeInstance(instanceId) {
+    var iid = String(instanceId || "").trim()
+    if (!iid || demoMode) return
+    if (removeProc.running || saveProc.running || selectProc.running || clearProc.running) return
+    configEpoch++
+    _cancelInFlightOps()
+    lastError = ""
+    removeProc.buf = ""
+    removeProc.reqEpoch = root.configEpoch
+    removeProc.command = ["python3", "-B", helperPath, "remove-instance", "--id", iid]
+    removeProc.running = true
   }
 
   function clearConfig() {
-    if (demoMode || clearProc.running) return
+    if (demoMode || clearProc.running || saveProc.running || selectProc.running || removeProc.running) return
+    configEpoch++
+    _cancelInFlightOps()
     clearProc.buf = ""
+    clearProc.reqEpoch = root.configEpoch
     clearProc.command = ["python3", "-B", helperPath, "clear-config"]
     clearProc.running = true
   }
 
-  function callService(domain, service, entityId, label, extra) {
+  function callService(expectedInstanceId, expectedBaseUrl, domain, service, entityId, label, extra) {
     if (readOnlyMode) return
     if (demoMode) {
       _showToast(strings.t("toast.toggled").arg(label || entityId), false)
       return
     }
+    if (savingConfig || switchingInstance || removeProc.running || clearProc.running) return
+    var expId = String(expectedInstanceId || "").trim()
+    var expUrl = String(expectedBaseUrl || "").trim()
+    var expOrig = Model.normalizeOriginKey(expUrl)
+    var curOrig = Model.normalizeOriginKey(root.baseUrl)
+    if (!expId || !expOrig || expId !== root.activeInstanceId || (curOrig && expOrig !== curOrig)) {
+      root._showToast(strings.t("error.requestFailed"), true)
+      root.refreshSnapshot()
+      return
+    }
     if (svcProc.running) {
+      svcWatchdog.stop()
       svcProc.payload = ""
       svcProc.stdinEnabled = false
       svcProc.running = false
     }
-    var req = { domain: domain, service: service, entityId: entityId }
+    var req = {
+      domain: domain,
+      service: service,
+      entityId: entityId,
+      expectedInstanceId: expId,
+      expectedBaseUrl: expUrl,
+      readOnly: root.readOnlyMode
+    }
     if (extra) {
       if (extra.brightnessPct !== undefined) req.brightnessPct = extra.brightnessPct
       if (extra.temperature !== undefined) req.temperature = extra.temperature
     }
     svcProc.buf = ""
+    svcProc.reqEpoch = root.configEpoch
     svcProc.targetLabel = String(label || entityId)
     svcProc.isScene = (domain === "scene" || domain === "script")
     svcProc.payload = JSON.stringify(req)
     svcProc.stdinEnabled = true
     svcProc.command = ["python3", "-B", helperPath, "call-service"]
     svcProc.running = true
+    svcWatchdog.restart()
   }
 
   function toggleFavorite(entityId) {
-    var nextCsv = Model.toggleFavoriteCsv(effectiveFavoritesCsv, entityId)
-    if (!demoMode) _persistPatch({ favorites: nextCsv })
+    if (demoMode) return
+    var nextVal = Model.toggleFavoriteForInstance(favoritesSetting, activeInstanceId || "default", entityId)
+    _persistPatch({ favorites: nextVal })
   }
 
   function openHaWeb(pathSuffix) {
@@ -198,7 +309,16 @@ BarWidget {
 
   Component.onDestruction: {
     snapshotWatchdog.stop()
+    saveWatchdog.stop()
+    pasteWatchdog.stop()
+    svcWatchdog.stop()
+    postActionTimer.stop()
     if (snapshotProc.running) snapshotProc.running = false
+    if (discoverProc.running) discoverProc.running = false
+    if (pasteProc.running) pasteProc.running = false
+    if (selectProc.running) selectProc.running = false
+    if (removeProc.running) removeProc.running = false
+    if (clearProc.running) clearProc.running = false
     if (saveProc.running) {
       saveProc.payload = ""
       saveProc.stdinEnabled = false
@@ -215,7 +335,7 @@ BarWidget {
     id: pollTimer
     interval: root.refreshIntervalSec * 1000
     repeat: true
-    running: !root.demoMode && root.configured
+    running: !root.demoMode && root.configured && !root.pollSuppressed
     onTriggered: root.refreshSnapshot()
   }
 
@@ -228,6 +348,47 @@ BarWidget {
         snapshotProc.buf = ""
         root.loadingSnapshot = false
         root.lastError = strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Timer {
+    id: saveWatchdog
+    interval: 16000
+    onTriggered: {
+      if (saveProc.running) {
+        saveProc.payload = ""
+        saveProc.stdinEnabled = false
+        saveProc.running = false
+        saveProc.buf = ""
+        root.savingConfig = false
+        root.lastError = strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Timer {
+    id: pasteWatchdog
+    interval: 4000
+    onTriggered: {
+      if (pasteProc.running) {
+        pasteProc.running = false
+        pasteProc.buf = ""
+        root._showToast(strings.t("error.requestFailed"), true)
+      }
+    }
+  }
+
+  Timer {
+    id: svcWatchdog
+    interval: 12000
+    onTriggered: {
+      if (svcProc.running) {
+        svcProc.payload = ""
+        svcProc.stdinEnabled = false
+        svcProc.running = false
+        svcProc.buf = ""
+        root._showToast(strings.t("error.requestFailed"), true)
       }
     }
   }
@@ -250,21 +411,36 @@ BarWidget {
   Process {
     id: snapshotProc
     property string buf: ""
+    property int reqEpoch: -1
+    property string reqInstanceId: ""
+    property string reqOrigin: ""
     stdout: SplitParser { onRead: function(line) { snapshotProc.buf += line } }
     onExited: function() {
       snapshotWatchdog.stop()
       root.loadingSnapshot = false
-      if (!snapshotProc.buf) return
+      var raw = snapshotProc.buf
+      snapshotProc.buf = ""
+      if (snapshotProc.reqEpoch !== root.configEpoch) return
+      if (!raw) return
       try {
-        var d = JSON.parse(snapshotProc.buf)
-        if (!d) return
+        var d = JSON.parse(raw)
+        if (!d || d.staleOrigin) return
+        var resId = String(d.activeInstanceId || "")
+        var resUrl = String(d.baseUrl || "")
+        var resOrig = Model.normalizeOriginKey(resUrl)
+        if (snapshotProc.reqInstanceId && resId && resId !== snapshotProc.reqInstanceId) return
+        if (snapshotProc.reqOrigin && resOrig && resOrig !== snapshotProc.reqOrigin) return
         root.configured = Boolean(d.configured)
         root.connected = Boolean(d.connected)
-        root.baseUrl = String(d.baseUrl || "")
+        root.activeInstanceId = resId
+        root.activeInstanceName = String(d.activeInstanceName || "")
+        root.baseUrl = resUrl
+        root.instancesList = d.instances || []
         root.tlsUntrusted = Boolean(d.tlsUntrusted)
+        root.pendingInstanceId = d.tlsUntrusted ? resId : ""
         root.pendingFingerprint = String(d.fingerprint || "")
         root.pendingFingerprintHex = String(d.fingerprintHex || "")
-        root.pendingUrl = String(d.baseUrl || "")
+        root.pendingUrl = resUrl
         root.lastError = String(d.error || "")
         if (d.ok && d.connected) {
           root.devicesList = d.devices || []
@@ -295,11 +471,18 @@ BarWidget {
     id: pasteProc
     property string buf: ""
     stdout: SplitParser { onRead: function(line) { pasteProc.buf += line } }
-    onExited: function() {
-      var val = String(pasteProc.buf || "").trim()
-      if (val) {
-        root.pastedToken = ""
-        root.pastedToken = val
+    onExited: function(code) {
+      pasteWatchdog.stop()
+      var raw = pasteProc.buf
+      pasteProc.buf = ""
+      var d = null
+      try { d = JSON.parse(raw || "{}") } catch (e) {}
+      if (code === 0 && d && d.ok && d.token) {
+        panel.applyPastedToken(String(d.token))
+      } else if (d && d.error) {
+        root._showToast(String(d.error), true)
+      } else {
+        root._showToast(strings.t("error.requestFailed"), true)
       }
     }
   }
@@ -308,6 +491,7 @@ BarWidget {
     id: saveProc
     property string buf: ""
     property string payload: ""
+    property int reqEpoch: -1
     onStarted: {
       if (stdinEnabled && payload) {
         write(payload)
@@ -317,21 +501,36 @@ BarWidget {
     }
     stdout: SplitParser { onRead: function(line) { saveProc.buf += line } }
     onExited: function() {
+      saveWatchdog.stop()
       root.savingConfig = false
+      var raw = saveProc.buf
+      saveProc.buf = ""
+      if (saveProc.reqEpoch !== root.configEpoch) return
       try {
-        var d = JSON.parse(saveProc.buf || "{}")
+        var d = JSON.parse(raw || "{}")
         if (d && d.ok) {
+          root.configEpoch++
+          root.pollSuppressed = false
+          var changedInst = String(d.activeInstanceId || "") !== root.activeInstanceId
+          if (changedInst) root._clearEntityState()
           root.configured = true
           root.connected = true
+          root.activeInstanceId = String(d.activeInstanceId || "")
+          root.activeInstanceName = String(d.activeInstanceName || "")
+          root.baseUrl = String(d.baseUrl || "")
+          root.instancesList = d.instances || []
           root.tlsUntrusted = false
+          root.pendingInstanceId = ""
           root.pendingFingerprint = ""
           root.pendingFingerprintHex = ""
           root.lastError = ""
-          root._showToast(strings.t("toast.connected"), false)
+          var label = root.activeInstanceName || root.baseUrl
+          root._showToast(label ? strings.t("toast.connectedNamed").arg(label) : strings.t("toast.connected"), false)
           panel.onConfigSaved()
           root.refreshSnapshot()
         } else if (d && d.tlsUntrusted) {
           root.tlsUntrusted = true
+          root.pendingInstanceId = String(d.instanceId || "")
           root.pendingUrl = String(d.baseUrl || "")
           root.pendingFingerprint = String(d.fingerprint || "")
           root.pendingFingerprintHex = String(d.fingerprintHex || "")
@@ -346,18 +545,92 @@ BarWidget {
   }
 
   Process {
+    id: selectProc
+    property string buf: ""
+    property int reqEpoch: -1
+    stdout: SplitParser { onRead: function(line) { selectProc.buf += line } }
+    onExited: function(code) {
+      root.switchingInstance = false
+      var raw = selectProc.buf
+      selectProc.buf = ""
+      if (selectProc.reqEpoch !== root.configEpoch) return
+      var d = null
+      try { d = JSON.parse(raw || "{}") } catch (e) {}
+      if (code === 0 && d && d.ok) {
+        root.configEpoch++
+        root.pollSuppressed = false
+        root.configured = true
+        root.activeInstanceId = String(d.activeInstanceId || "")
+        root.activeInstanceName = String(d.activeInstanceName || "")
+        root.baseUrl = String(d.baseUrl || "")
+        root.instancesList = d.instances || []
+        root.lastError = ""
+        root._showToast(strings.t("toast.switched").arg(root.activeInstanceName || root.baseUrl), false)
+        root.refreshSnapshot()
+      } else {
+        root.lastError = (d && d.error) ? String(d.error) : strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Process {
+    id: removeProc
+    property string buf: ""
+    property int reqEpoch: -1
+    stdout: SplitParser { onRead: function(line) { removeProc.buf += line } }
+    onExited: function(code) {
+      var raw = removeProc.buf
+      removeProc.buf = ""
+      if (removeProc.reqEpoch !== root.configEpoch) return
+      var d = null
+      try { d = JSON.parse(raw || "{}") } catch (e) {}
+      if (code === 0 && d && d.ok) {
+        root.configEpoch++
+        root.pollSuppressed = false
+        root._clearEntityState()
+        root.configured = Boolean(d.configured)
+        root.activeInstanceId = String(d.activeInstanceId || "")
+        root.activeInstanceName = String(d.activeInstanceName || "")
+        root.baseUrl = String(d.baseUrl || "")
+        root.instancesList = d.instances || []
+        root.lastError = ""
+        panel.clearTokenInput()
+        root._showToast(root.configured ? strings.t("toast.removed") : strings.t("toast.disconnected"), false)
+        if (root.configured) root.refreshSnapshot()
+      } else {
+        root.pollSuppressed = true
+        root.lastError = (d && d.error) ? String(d.error) : strings.t("error.requestFailed")
+      }
+    }
+  }
+
+  Process {
     id: clearProc
     property string buf: ""
+    property int reqEpoch: -1
     stdout: SplitParser { onRead: function(line) { clearProc.buf += line } }
-    onExited: function() {
-      root.configured = false
-      root.connected = false
-      root.baseUrl = ""
-      root.devicesList = []
-      root.thermostatsList = []
-      root.sensorsList = []
-      root.scenesList = []
-      root._showToast(strings.t("toast.disconnected"), false)
+    onExited: function(code) {
+      var raw = clearProc.buf
+      clearProc.buf = ""
+      if (clearProc.reqEpoch !== root.configEpoch) return
+      var d = null
+      try { d = JSON.parse(raw || "{}") } catch (e) {}
+      if (code === 0 && d && d.ok) {
+        root.configEpoch++
+        root.pollSuppressed = false
+        root._clearEntityState()
+        root.configured = false
+        root.activeInstanceId = ""
+        root.activeInstanceName = ""
+        root.baseUrl = ""
+        root.instancesList = []
+        root.lastError = ""
+        panel.clearTokenInput()
+        root._showToast(strings.t("toast.disconnected"), false)
+      } else {
+        root.pollSuppressed = true
+        root.lastError = (d && d.error) ? String(d.error) : strings.t("error.requestFailed")
+      }
     }
   }
 
@@ -365,6 +638,7 @@ BarWidget {
     id: svcProc
     property string buf: ""
     property string payload: ""
+    property int reqEpoch: -1
     property string targetLabel: ""
     property bool isScene: false
     onStarted: {
@@ -375,10 +649,14 @@ BarWidget {
       }
     }
     stdout: SplitParser { onRead: function(line) { svcProc.buf += line } }
-    onExited: function() {
+    onExited: function(code) {
+      svcWatchdog.stop()
+      var raw = svcProc.buf
+      svcProc.buf = ""
+      if (svcProc.reqEpoch !== root.configEpoch) return
       try {
-        var d = JSON.parse(svcProc.buf || "{}")
-        if (d && d.ok) {
+        var d = JSON.parse(raw || "{}")
+        if (code === 0 && d && d.ok) {
           var key = svcProc.isScene ? "toast.sceneTriggered" : "toast.toggled"
           root._showToast(strings.t(key).arg(svcProc.targetLabel), false)
           postActionTimer.restart()
@@ -407,7 +685,7 @@ BarWidget {
       notConfigured: strings.t("tooltip.notConfigured"),
       unreachable: strings.t("tooltip.unreachable"),
       hint: strings.t("tooltip.hint")
-    })
+    }, root.effectiveActiveInstanceName)
 
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.MiddleButton) {
@@ -470,9 +748,13 @@ BarWidget {
       activeTab: root.activeTab
       configured: root.effectiveConfigured
       connected: root.effectiveConnected
+      activeInstanceId: root.effectiveActiveInstanceId
+      activeInstanceName: root.effectiveActiveInstanceName
       baseUrl: root.effectiveBaseUrl
+      instancesList: root.effectiveInstances
       readOnlyMode: root.readOnlyMode
       tlsUntrusted: root.tlsUntrusted
+      pendingInstanceId: root.pendingInstanceId
       pendingFingerprint: root.pendingFingerprint
       pendingFingerprintHex: root.pendingFingerprintHex
       pendingUrl: root.pendingUrl
@@ -485,10 +767,10 @@ BarWidget {
       favoritesCsv: root.effectiveFavoritesCsv
       loadingSnapshot: root.loadingSnapshot
       savingConfig: root.savingConfig
+      switchingInstance: root.switchingInstance
       scanningHa: root.scanningHa
       scanDone: root.scanDone
       discoveredServers: root.discoveredServers
-      pastedToken: root.pastedToken
       toastText: root.toastText
       toastIsError: root.toastIsError
 
@@ -497,9 +779,11 @@ BarWidget {
       onRefreshRequested: root.refreshSnapshot()
       onDiscoverRequested: root.discoverServers()
       onPasteTokenRequested: root.pasteTokenFromClipboard()
-      onSaveConfigRequested: function(u, t, p) { root.saveConfig(u, t, p) }
+      onSaveConfigRequested: function(eid, nm, u, t, p, addNew) { root.saveConfig(eid, nm, u, t, p, addNew) }
+      onSelectInstanceRequested: function(iid) { root.selectInstance(iid) }
+      onRemoveInstanceRequested: function(iid) { root.removeInstance(iid) }
       onClearConfigRequested: root.clearConfig()
-      onCallServiceRequested: function(dom, svc, eid, lbl, extra) { root.callService(dom, svc, eid, lbl, extra) }
+      onCallServiceRequested: function(iid, bu, dom, svc, eid, lbl, extra) { root.callService(iid, bu, dom, svc, eid, lbl, extra) }
       onToggleFavoriteRequested: function(eid) { root.toggleFavorite(eid) }
       onOpenHaWebRequested: function(sfx) { root.openHaWeb(sfx) }
     }

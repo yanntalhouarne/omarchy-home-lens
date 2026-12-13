@@ -19,8 +19,10 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import selectors
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -36,6 +38,8 @@ CREDS_PATH = os.path.join(CONFIG_DIR, "credentials.json")
 CA_PATH = os.path.join(CONFIG_DIR, "ca.pem")
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_CREDS_BYTES = 65536
+MAX_INSTANCES = 8
 READ_CHUNK_BYTES = 16384
 MAX_DEVICES = 200
 MAX_SENSORS = 80
@@ -43,6 +47,7 @@ MAX_SCENES = 80
 
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 ENTITY_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}\.[a-z0-9_]{1,96}$")
+INSTANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 ALLOWED_SERVICES: dict[str, set[str]] = {
@@ -148,41 +153,117 @@ def is_valid_token(raw: Any) -> bool:
     return 16 <= len(s) <= 1024 and not any(ch in s for ch in ("\r", "\n", "\x00", " "))
 
 
-def _read_creds(creds_path: str = CREDS_PATH) -> dict[str, Any] | None:
+def _origin_tuple(scheme: str, host: str, port: int) -> tuple[str, str, int]:
+    return (str(scheme or "").lower(), str(host or "").lower(), int(port))
+
+
+def _default_instance_name(host: str) -> str:
+    h = clean_text(host or "", 28)
+    return h or "Home Assistant"
+
+
+def _make_instance_id(name: str, host: str, existing_ids: set[str]) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", str(name or host or "ha").lower()).strip("-")[:18] or "ha"
+    for _ in range(16):
+        cand = f"{base}-{secrets.token_hex(3)}"
+        if INSTANCE_ID_RE.match(cand) and cand not in existing_ids:
+            return cand
+    return f"ha-{secrets.token_hex(6)}"
+
+
+def _normalize_instance_entry(raw: Any, fallback_id: str = "default") -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    scheme, host, port, err = parse_ha_url(str(raw.get("baseUrl") or ""))
+    token = str(raw.get("token") or "").strip()
+    if err or not is_valid_token(token):
+        return None
+    raw_id = str(raw.get("id") or fallback_id).strip().lower()
+    inst_id = raw_id if INSTANCE_ID_RE.match(raw_id) else fallback_id
+    inst_name = clean_text(raw.get("name") or _default_instance_name(host), 28)
+    return {
+        "id": inst_id,
+        "name": inst_name,
+        "scheme": scheme,
+        "host": host,
+        "port": port,
+        "baseUrl": format_base_url(scheme, host, port),
+        "token": token,
+        "pinnedFingerprint": normalize_fingerprint(raw.get("pinnedFingerprint") or ""),
+    }
+
+
+def _public_instances(store: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not store:
+        return []
+    active_id = str(store.get("activeId") or "")
+    out: list[dict[str, Any]] = []
+    for inst in store.get("instances") or []:
+        out.append({
+            "id": inst["id"],
+            "name": inst["name"],
+            "baseUrl": inst["baseUrl"],
+            "active": inst["id"] == active_id,
+        })
+    return out
+
+
+def _active_instance(store: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not store:
+        return None
+    insts = store.get("instances") or []
+    if not insts:
+        return None
+    active_id = str(store.get("activeId") or "")
+    for inst in insts:
+        if inst["id"] == active_id:
+            return inst
+    return insts[0]
+
+
+def _read_store(creds_path: str = CREDS_PATH) -> tuple[dict[str, Any] | None, str]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(creds_path, flags)
     except OSError:
-        return None
+        return None, ""
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 16384:
-            return None
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > MAX_CREDS_BYTES:
+            return None, ""
         if (st.st_mode & 0o077) != 0:
             try:
                 os.fchmod(fd, 0o600)
             except OSError:
                 pass
-            return None
+            return None, "permissive_remediated"
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
             fd = -1
             data = json.load(fh)
         if not isinstance(data, dict):
-            return None
-        scheme, host, port, err = parse_ha_url(str(data.get("baseUrl") or ""))
-        token = str(data.get("token") or "").strip()
-        if err or not is_valid_token(token):
-            return None
-        return {
-            "scheme": scheme,
-            "host": host,
-            "port": port,
-            "baseUrl": format_base_url(scheme, host, port),
-            "token": token,
-            "pinnedFingerprint": normalize_fingerprint(data.get("pinnedFingerprint") or ""),
-        }
+            return None, ""
+
+        instances: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        if isinstance(data.get("instances"), list):
+            for idx, item in enumerate(data["instances"][:MAX_INSTANCES]):
+                ent = _normalize_instance_entry(item, fallback_id=f"ha-{idx + 1}")
+                if ent and ent["id"] not in seen_ids:
+                    seen_ids.add(ent["id"])
+                    instances.append(ent)
+            if not instances:
+                return None, ""
+            raw_active = str(data.get("activeId") or "").strip().lower()
+            active_id = raw_active if raw_active in seen_ids else instances[0]["id"]
+            return {"version": 2, "activeId": active_id, "instances": instances}, ""
+
+        # Legacy v1 single-instance migration
+        ent = _normalize_instance_entry(data, fallback_id="default")
+        if not ent:
+            return None, ""
+        return {"version": 2, "activeId": ent["id"], "instances": [ent]}, ""
     except (OSError, ValueError):
-        return None
+        return None, ""
     finally:
         if fd >= 0:
             try:
@@ -191,7 +272,12 @@ def _read_creds(creds_path: str = CREDS_PATH) -> dict[str, Any] | None:
                 pass
 
 
-def _write_creds(rec: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
+def _read_creds(creds_path: str = CREDS_PATH) -> dict[str, Any] | None:
+    store, _ = _read_store(creds_path)
+    return _active_instance(store)
+
+
+def _write_store(store: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
     parent = os.path.dirname(creds_path) or "."
     if os.path.islink(parent):
         raise OSError("Refusing to write credentials into a symlinked directory.")
@@ -203,16 +289,25 @@ def _write_creds(rec: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
         os.chmod(parent, 0o700)
     except OSError:
         pass
+    out_instances: list[dict[str, Any]] = []
+    for inst in (store.get("instances") or [])[:MAX_INSTANCES]:
+        out_instances.append({
+            "id": str(inst["id"]),
+            "name": clean_text(inst.get("name") or "Home Assistant", 28),
+            "baseUrl": str(inst["baseUrl"]),
+            "token": str(inst["token"]),
+            "pinnedFingerprint": normalize_fingerprint(inst.get("pinnedFingerprint") or ""),
+        })
+    active_id = str(store.get("activeId") or (out_instances[0]["id"] if out_instances else ""))
     fd, tmp = tempfile.mkstemp(prefix=".ha-creds-", suffix=".tmp", dir=parent)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fd = -1
             json.dump({
-                "version": 1,
-                "baseUrl": rec["baseUrl"],
-                "token": rec["token"],
-                "pinnedFingerprint": normalize_fingerprint(rec.get("pinnedFingerprint") or ""),
+                "version": 2,
+                "activeId": active_id,
+                "instances": out_instances,
             }, fh, indent=2)
             fh.write("\n")
             fh.flush()
@@ -229,6 +324,13 @@ def _write_creds(rec: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
         except OSError:
             pass
         raise
+
+
+def _write_creds(rec: dict[str, Any], creds_path: str = CREDS_PATH) -> None:
+    ent = _normalize_instance_entry(rec, fallback_id=str(rec.get("id") or "default"))
+    if not ent:
+        raise ValueError("Invalid credential record.")
+    _write_store({"version": 2, "activeId": ent["id"], "instances": [ent]}, creds_path)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -513,21 +615,33 @@ def parse_ha_states(raw_states: Any) -> dict[str, Any]:
 
 
 def _terminate_and_reap(proc: subprocess.Popen[bytes]) -> None:
-    try:
-        proc.kill()
-    except OSError:
-        pass
+    pgid = proc.pid
+    if pgid and pgid > 0:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    else:
+        try:
+            proc.kill()
+        except OSError:
+            pass
     try:
         proc.wait(timeout=2.0)
     except (subprocess.TimeoutExpired, OSError):
         pass
 
 
-def _run_bounded(argv: list[str], timeout: float = 2.0, max_bytes: int = 262144) -> str:
+def _run_bounded_status(argv: list[str], timeout: float = 2.0, max_bytes: int = 262144) -> tuple[int, str]:
     try:
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
-        return ""
+        return 127, ""
     assert proc.stdout is not None
     sel = selectors.DefaultSelector()
     fd = proc.stdout.fileno()
@@ -541,8 +655,8 @@ def _run_bounded(argv: list[str], timeout: float = 2.0, max_bytes: int = 262144)
             rem = deadline - time.monotonic()
             if rem <= 0:
                 _terminate_and_reap(proc)
-                return ""
-            events = sel.select(timeout=min(0.2, rem))
+                return 124, ""
+            events = sel.select(timeout=min(0.15, rem))
             if not events:
                 if proc.poll() is not None:
                     break
@@ -557,10 +671,15 @@ def _run_bounded(argv: list[str], timeout: float = 2.0, max_bytes: int = 262144)
                     continue
                 if total + len(part) > max_bytes:
                     _terminate_and_reap(proc)
-                    return ""
+                    return 122, ""
                 chunks.append(part)
                 total += len(part)
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        try:
+            rc = proc.wait(timeout=max(0.2, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            _terminate_and_reap(proc)
+            return 124, ""
+        return int(rc), b"".join(chunks).decode("utf-8", errors="replace")
     finally:
         sel.close()
         try:
@@ -569,6 +688,36 @@ def _run_bounded(argv: list[str], timeout: float = 2.0, max_bytes: int = 262144)
             pass
         if proc.poll() is None:
             _terminate_and_reap(proc)
+
+
+def _run_bounded(argv: list[str], timeout: float = 2.0, max_bytes: int = 262144) -> str:
+    rc, out = _run_bounded_status(argv, timeout=timeout, max_bytes=max_bytes)
+    return out if rc == 0 else ""
+
+
+def cmd_read_token_clipboard(
+    argv_override: list[str] | None = None,
+    timeout: float = 1.5,
+    max_bytes: int = 1024,
+) -> dict[str, Any]:
+    if argv_override is not None:
+        argv = argv_override
+    else:
+        wl_paste = shutil.which("wl-paste")
+        if not wl_paste:
+            return {"ok": False, "error": "wl-paste is not installed."}
+        argv = [wl_paste, "--no-newline", "--type", "text/plain"]
+    rc, out = _run_bounded_status(argv, timeout=timeout, max_bytes=max_bytes)
+    if rc == 124:
+        return {"ok": False, "error": "Clipboard read timed out."}
+    if rc == 122:
+        return {"ok": False, "error": "Clipboard content exceeds Home Assistant token size limit."}
+    if rc != 0:
+        return {"ok": False, "error": "Clipboard is empty or unreadable."}
+    tok = out.strip()
+    if not is_valid_token(tok):
+        return {"ok": False, "error": "Clipboard does not contain a valid Home Assistant Long-Lived Access Token."}
+    return {"ok": True, "token": tok}
 
 
 def _probe_ha_port(ip: str, label: str = "") -> dict[str, Any] | None:
@@ -649,14 +798,38 @@ def cmd_discover() -> dict[str, Any]:
     return {"ok": True, "servers": found[:8]}
 
 
-def cmd_snapshot(creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[str, Any]:
-    creds = _read_creds(creds_path)
+def cmd_snapshot(
+    creds_path: str = CREDS_PATH,
+    ca_path: str = CA_PATH,
+    expected_instance: str = "",
+    expected_url: str = "",
+) -> dict[str, Any]:
+    store, warn = _read_store(creds_path)
+    if warn == "permissive_remediated":
+        return {
+            "ok": False,
+            "configured": False,
+            "connected": False,
+            "activeInstanceId": "",
+            "activeInstanceName": "",
+            "baseUrl": "",
+            "instances": [],
+            "tlsUntrusted": False,
+            "error": "Credentials permissions were tightened to 0600; please re-connect your Home Assistant instance.",
+            "devices": [], "thermostats": [], "sensors": [], "scenes": [],
+            "summary": {"lightsOn": 0, "lightsTotal": 0, "devicesTotal": 0, "sensorsTotal": 0, "scenesTotal": 0},
+        }
+    creds = _active_instance(store)
+    pub_instances = _public_instances(store)
     if not creds:
         return {
             "ok": True,
             "configured": False,
             "connected": False,
+            "activeInstanceId": "",
+            "activeInstanceName": "",
             "baseUrl": "",
+            "instances": [],
             "tlsUntrusted": False,
             "error": "",
             "devices": [],
@@ -665,6 +838,35 @@ def cmd_snapshot(creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[s
             "scenes": [],
             "summary": {"lightsOn": 0, "lightsTotal": 0, "devicesTotal": 0, "sensorsTotal": 0, "scenesTotal": 0},
         }
+
+    exp_id = str(expected_instance or "").strip().lower()
+    if exp_id and exp_id != creds["id"]:
+        return {
+            "ok": False,
+            "configured": True,
+            "connected": False,
+            "staleOrigin": True,
+            "activeInstanceId": creds["id"],
+            "activeInstanceName": creds["name"],
+            "baseUrl": creds["baseUrl"],
+            "instances": pub_instances,
+            "error": "Active Home Assistant instance changed.",
+        }
+    if expected_url:
+        es, eh, ep, eerr = parse_ha_url(expected_url)
+        if eerr or _origin_tuple(es, eh, ep) != _origin_tuple(creds["scheme"], creds["host"], creds["port"]):
+            return {
+                "ok": False,
+                "configured": True,
+                "connected": False,
+                "staleOrigin": True,
+                "activeInstanceId": creds["id"],
+                "activeInstanceName": creds["name"],
+                "baseUrl": creds["baseUrl"],
+                "instances": pub_instances,
+                "error": "Active Home Assistant server changed.",
+            }
+
     status, data, err, untrusted = ha_request(
         creds["scheme"], creds["host"], creds["port"], creds["token"],
         "GET", "/api/states", None, creds["pinnedFingerprint"], ca_path, timeout=5.5,
@@ -675,7 +877,10 @@ def cmd_snapshot(creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[s
             "ok": False,
             "configured": True,
             "connected": False,
+            "activeInstanceId": creds["id"],
+            "activeInstanceName": creds["name"],
             "baseUrl": creds["baseUrl"],
+            "instances": pub_instances,
             "tlsUntrusted": True,
             "fingerprintHex": cert.get("fingerprintHex", ""),
             "fingerprint": cert.get("fingerprint", ""),
@@ -688,7 +893,10 @@ def cmd_snapshot(creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[s
             "ok": False,
             "configured": True,
             "connected": False,
+            "activeInstanceId": creds["id"],
+            "activeInstanceName": creds["name"],
             "baseUrl": creds["baseUrl"],
+            "instances": pub_instances,
             "tlsUntrusted": False,
             "error": err or f"Home Assistant returned HTTP {status}.",
             "devices": [], "thermostats": [], "sensors": [], "scenes": [],
@@ -699,7 +907,10 @@ def cmd_snapshot(creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[s
         "ok": True,
         "configured": True,
         "connected": True,
+        "activeInstanceId": creds["id"],
+        "activeInstanceName": creds["name"],
         "baseUrl": creds["baseUrl"],
+        "instances": pub_instances,
         "tlsUntrusted": False,
         "error": "",
         **parsed,
@@ -714,23 +925,48 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
     if not isinstance(payload, dict):
         return {"ok": False, "error": "Invalid configuration payload."}
 
-    existing = _read_creds(creds_path)
-    raw_url = str(payload.get("url") or (existing["baseUrl"] if existing else "") or "").strip()
+    store, warn = _read_store(creds_path)
+    if warn == "permissive_remediated" or store is None:
+        store = {"version": 2, "activeId": "", "instances": []}
+
+    instances: list[dict[str, Any]] = list(store.get("instances") or [])
+    req_id = str(payload.get("id") or "").strip().lower()
+    add_new = bool(payload.get("addNew"))
+
+    target: dict[str, Any] | None = None
+    target_idx = -1
+    if req_id and INSTANCE_ID_RE.match(req_id):
+        for i, inst in enumerate(instances):
+            if inst["id"] == req_id:
+                target = inst
+                target_idx = i
+                break
+
+    raw_url = str(payload.get("url") or (target["baseUrl"] if target else "") or "").strip()
     scheme, host, port, uerr = parse_ha_url(raw_url)
     if uerr:
         return {"ok": False, "error": uerr}
+    new_origin = _origin_tuple(scheme, host, port)
+
+    if target is None and not add_new:
+        for i, inst in enumerate(instances):
+            if _origin_tuple(inst["scheme"], inst["host"], inst["port"]) == new_origin:
+                target = inst
+                target_idx = i
+                break
+
+    if target is None and len(instances) >= MAX_INSTANCES:
+        return {"ok": False, "error": f"Maximum of {MAX_INSTANCES} Home Assistant instances reached."}
 
     same_origin = bool(
-        existing
-        and existing["scheme"] == scheme
-        and existing["host"].lower() == host.lower()
-        and int(existing["port"]) == int(port)
+        target is not None
+        and _origin_tuple(target["scheme"], target["host"], target["port"]) == new_origin
     )
     raw_tok = str(payload.get("token") or "").strip()
     if raw_tok:
         tok = raw_tok
-    elif same_origin and existing is not None:
-        tok = str(existing["token"] or "").strip()
+    elif same_origin and target is not None:
+        tok = str(target["token"] or "").strip()
     else:
         return {
             "ok": False,
@@ -740,16 +976,18 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
         return {"ok": False, "error": "Enter a valid Home Assistant Long-Lived Access Token."}
 
     pin = normalize_fingerprint(payload.get("pinFingerprint") or "")
-    if not pin and same_origin and existing is not None:
-        pin = existing.get("pinnedFingerprint", "")
+    if not pin and same_origin and target is not None:
+        pin = target.get("pinnedFingerprint", "")
 
+    base_url = format_base_url(scheme, host, port)
     status, _data, err, untrusted = ha_request(scheme, host, port, tok, "GET", "/api/", None, pin, ca_path, timeout=5.5)
     if untrusted:
         cert = inspect_peer_certificate(host, port, timeout=3.5)
         return {
             "ok": False,
             "tlsUntrusted": True,
-            "baseUrl": format_base_url(scheme, host, port),
+            "instanceId": target["id"] if target else "",
+            "baseUrl": base_url,
             "fingerprintHex": cert.get("fingerprintHex", ""),
             "fingerprint": cert.get("fingerprint", ""),
             "error": "Self-signed HTTPS certificate detected. Verify SHA-256 and click Trust & Pin.",
@@ -757,21 +995,119 @@ def cmd_save_config(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str =
     if err or status != 200:
         return {"ok": False, "error": err or f"Could not connect to Home Assistant ({status})."}
 
-    rec = {"baseUrl": format_base_url(scheme, host, port), "token": tok, "pinnedFingerprint": pin}
+    existing_ids = {inst["id"] for inst in instances}
+    raw_name = clean_text(payload.get("name") or "", 28)
+    inst_name = raw_name or (target["name"] if target else _default_instance_name(host))
+    inst_id = target["id"] if target is not None else _make_instance_id(inst_name, host, existing_ids)
+    rec = {
+        "id": inst_id,
+        "name": inst_name,
+        "scheme": scheme,
+        "host": host,
+        "port": port,
+        "baseUrl": base_url,
+        "token": tok,
+        "pinnedFingerprint": pin,
+    }
+    if target_idx >= 0:
+        instances[target_idx] = rec
+    else:
+        instances.append(rec)
+
+    new_store = {"version": 2, "activeId": inst_id, "instances": instances}
     try:
-        _write_creds(rec, creds_path)
+        _write_store(new_store, creds_path)
     except OSError as exc:
         return {"ok": False, "error": clean_text(str(exc), 140)}
-    return {"ok": True, "baseUrl": rec["baseUrl"]}
+    return {
+        "ok": True,
+        "configured": True,
+        "activeInstanceId": inst_id,
+        "activeInstanceName": inst_name,
+        "baseUrl": base_url,
+        "instances": _public_instances(new_store),
+    }
+
+
+def cmd_select_instance(instance_id: str, creds_path: str = CREDS_PATH) -> dict[str, Any]:
+    iid = str(instance_id or "").strip().lower()
+    if not INSTANCE_ID_RE.match(iid):
+        return {"ok": False, "error": "Invalid Home Assistant instance ID."}
+    store, warn = _read_store(creds_path)
+    if warn == "permissive_remediated" or not store:
+        return {"ok": False, "error": "No Home Assistant instances configured."}
+    found = next((inst for inst in store["instances"] if inst["id"] == iid), None)
+    if not found:
+        return {"ok": False, "error": "Selected Home Assistant instance was not found."}
+    store["activeId"] = iid
+    try:
+        _write_store(store, creds_path)
+    except OSError as exc:
+        return {"ok": False, "error": clean_text(str(exc), 140)}
+    return {
+        "ok": True,
+        "configured": True,
+        "activeInstanceId": found["id"],
+        "activeInstanceName": found["name"],
+        "baseUrl": found["baseUrl"],
+        "instances": _public_instances(store),
+    }
+
+
+def cmd_remove_instance(instance_id: str, creds_path: str = CREDS_PATH) -> dict[str, Any]:
+    iid = str(instance_id or "").strip().lower()
+    if not INSTANCE_ID_RE.match(iid):
+        return {"ok": False, "error": "Invalid Home Assistant instance ID."}
+    store, warn = _read_store(creds_path)
+    if warn == "permissive_remediated" or not store:
+        return {"ok": False, "error": "No Home Assistant instances configured."}
+    remaining = [inst for inst in store["instances"] if inst["id"] != iid]
+    if len(remaining) == len(store["instances"]):
+        return {"ok": False, "error": "Home Assistant instance not found."}
+    if not remaining:
+        cleared = cmd_clear_config(creds_path)
+        if not cleared.get("ok"):
+            return {
+                "ok": False,
+                "configured": os.path.exists(creds_path),
+                "error": cleared.get("error") or "Could not remove saved credentials.",
+            }
+        return {
+            "ok": True,
+            "configured": False,
+            "activeInstanceId": "",
+            "activeInstanceName": "",
+            "baseUrl": "",
+            "instances": [],
+        }
+    next_active = store["activeId"] if any(i["id"] == store["activeId"] for i in remaining) else remaining[0]["id"]
+    new_store = {"version": 2, "activeId": next_active, "instances": remaining}
+    try:
+        _write_store(new_store, creds_path)
+    except OSError as exc:
+        return {"ok": False, "error": clean_text(str(exc), 140)}
+    act = _active_instance(new_store)
+    assert act is not None
+    return {
+        "ok": True,
+        "configured": True,
+        "activeInstanceId": act["id"],
+        "activeInstanceName": act["name"],
+        "baseUrl": act["baseUrl"],
+        "instances": _public_instances(new_store),
+    }
 
 
 def cmd_clear_config(creds_path: str = CREDS_PATH) -> dict[str, Any]:
     try:
-        if os.path.exists(creds_path):
-            os.unlink(creds_path)
+        os.unlink(creds_path)
+    except FileNotFoundError:
+        pass
     except OSError as exc:
-        return {"ok": False, "error": clean_text(str(exc), 120)}
-    return {"ok": True}
+        return {"ok": False, "configured": os.path.exists(creds_path), "error": clean_text(str(exc), 120)}
+    if os.path.exists(creds_path):
+        return {"ok": False, "configured": True, "error": "Credentials file still exists after deletion."}
+    return {"ok": True, "configured": False, "activeInstanceId": "", "activeInstanceName": "", "baseUrl": "", "instances": []}
 
 
 def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str = CA_PATH) -> dict[str, Any]:
@@ -781,6 +1117,8 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
         return {"ok": False, "error": "Invalid JSON payload."}
     if not isinstance(payload, dict):
         return {"ok": False, "error": "Invalid service payload."}
+    if payload.get("readOnly") is True:
+        return {"ok": False, "error": "Read-only mode is enabled."}
 
     domain = str(payload.get("domain") or "").strip().lower()
     service = str(payload.get("service") or "").strip().lower()
@@ -797,9 +1135,22 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
         if entity_id.split(".", 1)[0] != domain:
             return {"ok": False, "error": "Entity domain mismatch."}
 
-    creds = _read_creds(creds_path)
+    exp_id = str(payload.get("expectedInstanceId") or "").strip().lower()
+    exp_url = str(payload.get("expectedBaseUrl") or "").strip()
+    es, eh, ep, eerr = parse_ha_url(exp_url)
+    if not INSTANCE_ID_RE.match(exp_id) or eerr:
+        return {"ok": False, "error": "Displayed Home Assistant instance context is required before running a service."}
+
+    store, warn = _read_store(creds_path)
+    creds = _active_instance(store) if warn == "" else None
     if not creds:
         return {"ok": False, "error": "Home Assistant is not configured."}
+    if creds["id"] != exp_id or _origin_tuple(es, eh, ep) != _origin_tuple(creds["scheme"], creds["host"], creds["port"]):
+        return {
+            "ok": False,
+            "staleOrigin": True,
+            "error": "Active Home Assistant instance changed before action ran; refresh and try again.",
+        }
 
     body: dict[str, Any] = {"entity_id": entity_id}
     if domain == "light" and service == "turn_on" and payload.get("brightnessPct") is not None:
@@ -820,17 +1171,24 @@ def cmd_call_service(raw_stdin: str, creds_path: str = CREDS_PATH, ca_path: str 
     )
     if err or status < 200 or status >= 300:
         return {"ok": False, "error": err or f"Service call failed ({status})."}
-    return {"ok": True, "entityId": entity_id, "service": service}
+    return {"ok": True, "entityId": entity_id, "service": service, "instanceId": creds["id"]}
 
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="home_helper.py", add_help=False)
     sub = parser.add_subparsers(dest="cmd")
-    sub.add_parser("snapshot")
+    p_snap = sub.add_parser("snapshot")
+    p_snap.add_argument("--expected-instance", default="")
+    p_snap.add_argument("--expected-url", default="")
     sub.add_parser("discover")
     sub.add_parser("save-config")
+    p_sel = sub.add_parser("select-instance")
+    p_sel.add_argument("--id", required=True)
+    p_rem = sub.add_parser("remove-instance")
+    p_rem.add_argument("--id", required=True)
     sub.add_parser("clear-config")
     sub.add_parser("call-service")
+    sub.add_parser("read-token-clipboard")
 
     try:
         ns = parser.parse_args(argv)
@@ -839,15 +1197,21 @@ def main(argv: list[str]) -> int:
         return 1
 
     if ns.cmd == "snapshot":
-        res = cmd_snapshot()
+        res = cmd_snapshot(expected_instance=ns.expected_instance, expected_url=ns.expected_url)
     elif ns.cmd == "discover":
         res = cmd_discover()
     elif ns.cmd == "save-config":
         res = cmd_save_config(sys.stdin.read(8192))
+    elif ns.cmd == "select-instance":
+        res = cmd_select_instance(ns.id)
+    elif ns.cmd == "remove-instance":
+        res = cmd_remove_instance(ns.id)
     elif ns.cmd == "clear-config":
         res = cmd_clear_config()
     elif ns.cmd == "call-service":
         res = cmd_call_service(sys.stdin.read(4096))
+    elif ns.cmd == "read-token-clipboard":
+        res = cmd_read_token_clipboard()
     else:
         res = {"ok": False, "error": "Unknown command."}
 

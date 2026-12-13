@@ -49,49 +49,73 @@ test("URL sanitization, favorites CSV, filtering, and neutralized tooltips work 
   assert.equal(merged.refreshIntervalSec, 15)
   assert.equal(merged.favorites, "light.a")
 
-  const tip = M.buildBarTooltip(true, true, demo.summary, { title: "<b>HomeLens</b>" })
+  const tip = M.buildBarTooltip(true, true, demo.summary, { title: "<b>HomeLens</b>" }, "Home")
   assert.equal(tip.includes("<b>"), false)
   assert.equal(tip.includes("&lt;b&gt;"), true)
+  assert.equal(tip.includes("Home"), true)
+
+  // Per-instance favorites scoping + legacy CSV backward compatibility
+  assert.equal(M.favoritesCsvForInstance("light.a,switch.b", "default"), "light.a,switch.b")
+  assert.equal(M.favoritesCsvForInstance("light.a,switch.b", "cabin-123"), "")
+  let scoped = M.toggleFavoriteForInstance("light.a", "cabin-123", "light.porch")
+  assert.equal(M.favoritesCsvForInstance(scoped, "default"), "light.a")
+  assert.equal(M.favoritesCsvForInstance(scoped, "cabin-123"), "light.porch")
+  scoped = M.toggleFavoriteForInstance(scoped, "cabin-123", "light.porch")
+  assert.equal(M.favoritesCsvForInstance(scoped, "cabin-123"), "")
+  assert.equal(M.favoritesCsvForInstance(scoped, "default"), "light.a")
 })
 
-test("guarded lock and cover confirmation binds strictly to exact device and action", () => {
+test("guarded lock and cover confirmation binds strictly to exact instance, origin, device, and action", () => {
   const lockedDoor = { entityId: "lock.front_door", domain: "lock", state: "locked", isOn: false }
   const unlockedDoor = { entityId: "lock.front_door", domain: "lock", state: "unlocked", isOn: true }
   const otherLock = { entityId: "lock.back_door", domain: "lock", state: "locked", isOn: false }
+  const urlA = "https://home.local:8123"
+  const urlB = "https://cabin.local:8123"
 
-  // First click arms specific unlock action
-  const r1 = M.resolveArmedAction("", lockedDoor)
+  // First click arms specific unlock action bound to instance A + origin A
+  const r1 = M.resolveArmedAction("", lockedDoor, "home", urlA)
   assert.equal(r1.guarded, true)
   assert.equal(r1.match, false)
-  assert.equal(r1.nextKey, "lock:lock.front_door:unlock")
+  assert.equal(r1.nextKey, "lock:home@https://home.local:8123:lock.front_door:unlock")
   assert.equal(r1.action.labelKey, "action.confirmUnlock")
 
-  // Second click with unchanged state confirms unlock
-  const r2 = M.resolveArmedAction(r1.nextKey, lockedDoor)
+  // Second click with unchanged instance, origin, and state confirms unlock
+  const r2 = M.resolveArmedAction(r1.nextKey, lockedDoor, "home", urlA)
   assert.equal(r2.match, true)
   assert.equal(r2.action.service, "unlock")
 
+  // Switching to instance B with an identically named lock MUST NOT execute on instance A key
+  const rSwitch = M.resolveArmedAction(r1.nextKey, lockedDoor, "cabin", urlB)
+  assert.equal(rSwitch.match, false)
+  assert.equal(rSwitch.nextKey, "lock:cabin@https://cabin.local:8123:lock.front_door:unlock")
+  assert.equal(M.isArmedKeyValidForDevices(r1.nextKey, [lockedDoor], "cabin", urlB), false)
+
   // If state flipped remotely to unlocked before second click, MUST NOT execute opposite action
-  const rFlipped = M.resolveArmedAction(r1.nextKey, unlockedDoor)
+  const rFlipped = M.resolveArmedAction(r1.nextKey, unlockedDoor, "home", urlA)
   assert.equal(rFlipped.match, false)
-  assert.equal(rFlipped.nextKey, "lock:lock.front_door:lock")
+  assert.equal(rFlipped.nextKey, "lock:home@https://home.local:8123:lock.front_door:lock")
   assert.equal(rFlipped.action.labelKey, "action.confirmLock")
-  assert.equal(M.isArmedKeyValidForDevices(r1.nextKey, [unlockedDoor]), false)
+  assert.equal(M.isArmedKeyValidForDevices(r1.nextKey, [unlockedDoor], "home", urlA), false)
 
   // Clicking a different lock must require fresh confirmation
-  const rOther = M.resolveArmedAction(r1.nextKey, otherLock)
+  const rOther = M.resolveArmedAction(r1.nextKey, otherLock, "home", urlA)
   assert.equal(rOther.match, false)
-  assert.equal(rOther.nextKey, "lock:lock.back_door:unlock")
+  assert.equal(rOther.nextKey, "lock:home@https://home.local:8123:lock.back_door:unlock")
 
   // Cover open/close action binding
   const openGarage = { entityId: "cover.garage", domain: "cover", state: "open", isOn: true }
   const closedGarage = { entityId: "cover.garage", domain: "cover", state: "closed", isOn: false }
-  const c1 = M.resolveArmedAction("", openGarage)
-  assert.equal(c1.nextKey, "cover:cover.garage:close_cover")
+  const c1 = M.resolveArmedAction("", openGarage, "home", urlA)
+  assert.equal(c1.nextKey, "cover:home@https://home.local:8123:cover.garage:close_cover")
   assert.equal(c1.action.labelKey, "action.confirmClose")
-  const cFlipped = M.resolveArmedAction(c1.nextKey, closedGarage)
+  const cFlipped = M.resolveArmedAction(c1.nextKey, closedGarage, "home", urlA)
   assert.equal(cFlipped.match, false)
-  assert.equal(cFlipped.nextKey, "cover:cover.garage:open_cover")
+  assert.equal(cFlipped.nextKey, "cover:home@https://home.local:8123:cover.garage:open_cover")
+
+  // All Lights Off and Remove Instance confirmation keys
+  assert.notEqual(M.allLightsOffConfirmKey("home", urlA), M.allLightsOffConfirmKey("cabin", urlB))
+  assert.equal(M.removeInstanceConfirmKey("cabin-123"), "remove:cabin-123")
+  assert.equal(M.removeInstanceConfirmKey("../bad"), "")
 })
 
 test("static QML safety audit: PlainText, neutralized tooltips, no Array.isArray, no sh -c", () => {

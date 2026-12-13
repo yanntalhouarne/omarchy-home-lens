@@ -1,6 +1,7 @@
 .pragma library
 
 var ENTITY_RE = /^[a-z][a-z0-9_]{0,31}\.[a-z0-9_]{1,96}$/
+var INSTANCE_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
 var BASE_URL_RE = /^https?:\/\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::\d{1,5})?$/
 
 function isList(v) {
@@ -51,6 +52,17 @@ function sanitizeBaseUrl(raw) {
   return BASE_URL_RE.test(s) ? s : ""
 }
 
+function normalizeOriginKey(raw) {
+  var s = sanitizeBaseUrl(raw)
+  var m = /^(https?):\/\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?::(\d{1,5}))?$/.exec(s)
+  if (!m) return ""
+  var scheme = m[1].toLowerCase()
+  var host = m[2].toLowerCase()
+  var port = m[3] ? Number(m[3]) : (scheme === "https" ? 443 : 80)
+  if (!(port >= 1 && port <= 65535)) return ""
+  return scheme + "://" + host + ":" + port
+}
+
 function buildHaWebUrl(baseUrl, pathSuffix) {
   var base = sanitizeBaseUrl(baseUrl)
   if (!base) return ""
@@ -85,6 +97,63 @@ function toggleFavoriteCsv(csv, entityId) {
 
 function isFavorite(csv, entityId) {
   return parseFavoritesList(csv).indexOf(String(entityId || "").trim()) >= 0
+}
+
+function _parseFavoritesMap(rawSetting) {
+  var s = String(rawSetting || "").trim()
+  var map = {}
+  if (!s) return map
+  if (s.indexOf("=") === -1) {
+    var legacy = parseFavoritesList(s)
+    if (legacy.length > 0) map["default"] = legacy
+    return map
+  }
+  var groups = s.split(";")
+  for (var i = 0; i < groups.length; i++) {
+    var g = groups[i].trim()
+    if (!g) continue
+    var eq = g.indexOf("=")
+    if (eq <= 0) continue
+    var iid = g.slice(0, eq).trim().toLowerCase()
+    if (!INSTANCE_ID_RE.test(iid)) continue
+    var list = parseFavoritesList(g.slice(eq + 1))
+    if (list.length > 0) map[iid] = list
+  }
+  return map
+}
+
+function _serializeFavoritesMap(map) {
+  var keys = Object.keys(map).sort()
+  var parts = []
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i]
+    var arr = map[k]
+    if (INSTANCE_ID_RE.test(k) && arr && arr.length > 0) {
+      parts.push(k + "=" + arr.join(","))
+    }
+  }
+  return parts.join(";")
+}
+
+function favoritesCsvForInstance(rawSetting, instanceId) {
+  var iid = String(instanceId || "default").trim().toLowerCase() || "default"
+  var map = _parseFavoritesMap(rawSetting)
+  return (map[iid] || []).join(",")
+}
+
+function toggleFavoriteForInstance(rawSetting, instanceId, entityId) {
+  var id = String(entityId || "").trim()
+  if (!ENTITY_RE.test(id)) return String(rawSetting || "")
+  var iid = String(instanceId || "default").trim().toLowerCase()
+  if (!INSTANCE_ID_RE.test(iid)) iid = "default"
+  var map = _parseFavoritesMap(rawSetting)
+  var list = (map[iid] || []).slice()
+  var idx = list.indexOf(id)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(id)
+  if (list.length > 0) map[iid] = list
+  else delete map[iid]
+  return _serializeFavoritesMap(map)
 }
 
 function filterDevices(devices, query, domainFilter) {
@@ -149,14 +218,34 @@ function computeHealthState(configured, connected) {
   return "ok"
 }
 
-function guardedActionForDevice(dev) {
+function _instanceScope(instanceId, baseUrl) {
+  var iid = String(instanceId || "").trim().toLowerCase()
+  var orig = normalizeOriginKey(baseUrl)
+  if (!iid && !orig) return ""
+  return iid + "@" + orig + ":"
+}
+
+function allLightsOffConfirmKey(instanceId, baseUrl) {
+  var iid = String(instanceId || "").trim().toLowerCase()
+  var orig = normalizeOriginKey(baseUrl)
+  if (!iid || !orig) return ""
+  return "allOff:" + iid + "@" + orig
+}
+
+function removeInstanceConfirmKey(instanceId) {
+  var iid = String(instanceId || "").trim().toLowerCase()
+  return INSTANCE_ID_RE.test(iid) ? ("remove:" + iid) : ""
+}
+
+function guardedActionForDevice(dev, instanceId, baseUrl) {
   if (!dev || !dev.entityId) return null
+  var scope = _instanceScope(instanceId, baseUrl)
   if (dev.domain === "lock") {
     var lsvc = dev.state === "locked" ? "unlock" : "lock"
     return {
       domain: "lock",
       service: lsvc,
-      key: "lock:" + dev.entityId + ":" + lsvc,
+      key: "lock:" + scope + dev.entityId + ":" + lsvc,
       labelKey: lsvc === "unlock" ? "action.confirmUnlock" : "action.confirmLock"
     }
   }
@@ -165,15 +254,15 @@ function guardedActionForDevice(dev) {
     return {
       domain: "cover",
       service: csvc,
-      key: "cover:" + dev.entityId + ":" + csvc,
+      key: "cover:" + scope + dev.entityId + ":" + csvc,
       labelKey: csvc === "open_cover" ? "action.confirmOpen" : "action.confirmClose"
     }
   }
   return null
 }
 
-function resolveArmedAction(armedKey, dev) {
-  var act = guardedActionForDevice(dev)
+function resolveArmedAction(armedKey, dev, instanceId, baseUrl) {
+  var act = guardedActionForDevice(dev, instanceId, baseUrl)
   if (!act) return { guarded: false, match: false, action: null, nextKey: "" }
   if (String(armedKey || "") === act.key) {
     return { guarded: true, match: true, action: act, nextKey: "" }
@@ -181,21 +270,23 @@ function resolveArmedAction(armedKey, dev) {
   return { guarded: true, match: false, action: act, nextKey: act.key }
 }
 
-function isArmedKeyValidForDevices(armedKey, devices) {
+function isArmedKeyValidForDevices(armedKey, devices, instanceId, baseUrl) {
   var k = String(armedKey || "")
   if (!k || (k.indexOf("lock:") !== 0 && k.indexOf("cover:") !== 0)) return true
   var list = toArray(devices)
   for (var i = 0; i < list.length; i++) {
-    var act = guardedActionForDevice(list[i])
+    var act = guardedActionForDevice(list[i], instanceId, baseUrl)
     if (act && act.key === k) return true
   }
   return false
 }
 
-function buildBarTooltip(configured, connected, summary, labels) {
+function buildBarTooltip(configured, connected, summary, labels, activeInstanceName) {
   var L = labels || {}
   var s = summary || {}
-  var lines = [neutralizeMarkup(L.title || "HomeLens", 48)]
+  var title = String(L.title || "HomeLens")
+  if (configured && activeInstanceName) title = title + " · " + String(activeInstanceName)
+  var lines = [neutralizeMarkup(title, 64)]
   if (!configured) {
     lines.push(neutralizeMarkup(L.notConfigured || "Click to connect Home Assistant", 120))
   } else if (!connected) {
@@ -245,7 +336,13 @@ function buildDemoState() {
   return {
     configured: true,
     connected: true,
+    activeInstanceId: "home",
+    activeInstanceName: "Home",
     baseUrl: "https://home.local:8123",
+    instances: [
+      { id: "home", name: "Home", baseUrl: "https://home.local:8123", active: true },
+      { id: "cabin", name: "Cabin", baseUrl: "https://cabin.local:8123", active: false }
+    ],
     favoritesCsv: "light.office_desk,light.living_room,switch.coffee_espresso,scene.focus_work,lock.front_door",
     devices: devices,
     thermostats: thermostats,
